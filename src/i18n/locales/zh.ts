@@ -452,6 +452,17 @@ export default {
     hintBrowser: "本地处理 · 原始素材始终保留",
     accurateNote: "准确预览 · 先调色后缩放",
     fastNote: "快速预览 · 先缩放后调色",
+    ariaPlay: "播放实时回放",
+    ariaPause: "暂停回放",
+    liveBadge: "实时回放 ·",
+    liveUnsupported: "实时回放仅支持自动/Rec.709 色彩空间的 MP4/MOV 片段",
+    hintLive: "播放中可拖动时间轴跳帧，暂停后回到精确帧预览",
+    liveApprox: "实时回放 · 近似效果（暂停后可用帧预览核对）",
+    liveError: {
+      "webgl2-unavailable": "当前环境不支持实时回放（需要 WebGL2），已回到帧预览",
+      "media-decode-failed": "此片段无法实时解码，已回到帧预览",
+      "play-failed": "播放启动失败，已回到帧预览",
+    },
   },
   previewPhoto: {
     aria: "照片对比预览",

@@ -4,7 +4,7 @@
 
 LUTlab is a local-first Tauri desktop app for applying LUTs to batches of videos. Keep the Chinese dark workspace focused on importing clips, choosing a look, comparing actual frames, and exporting reliably. User instructions take precedence. Historical files under `docs/superpowers/` are context, not current implementation requirements; do not restore the removed legacy UI or follow old CLAUDE workflows by default.
 
-Current limits must remain explicit: previews are seekable still frames, not real-time graded playback; automatic camera Log detection and HDR/Dolby Vision mastering are not implemented. Explicit Rec.2020 PQ/HLG and manually confirmed standard Sony S-Log3/S-Gamut3(.Cine) to Rec.709 SDR conversion are supported; Sony input requires native full-range codes and BT.709 YCbCr matrix. Automatic input mode performs no conversion. Browser development mode is UI-only and must never claim that a real export succeeded. Do not fabricate sample jobs, timings, hardware availability or LUT thumbnails.
+Current limits must remain explicit: still-frame previews stay the accurate reference, while real-time playback is an approximate mode restricted to MP4/MOV/M4V clips in `auto`/`rec709` SDR input (WebView controls YCbCr→RGB decode); automatic camera Log detection and HDR/Dolby Vision mastering are not implemented. Explicit Rec.2020 PQ/HLG and manually confirmed standard Sony S-Log3/S-Gamut3(.Cine) to Rec.709 SDR conversion are supported; Sony input requires native full-range codes and BT.709 YCbCr matrix. Automatic input mode performs no conversion. Browser development mode is UI-only and must never claim that a real export succeeded. Do not fabricate sample jobs, timings, hardware availability or LUT thumbnails.
 
 ## Architecture
 
@@ -20,6 +20,7 @@ Current limits must remain explicit: previews are seekable still frames, not rea
 - `src/workspace/useWorkspace.ts`: imports, bounded metadata work, serialized settings persistence, immutable export snapshots, atomic workspace snapshots, multi-selection/undo, non-overlapping polling, cancellation and retry.
 - `src-tauri/src/commands/batch_manager.rs`: validation, unique destination allocation, concurrency scheduling and batch/item terminal states.
 - `src-tauri/src/commands/preview.rs`: cancellable FFmpeg frame service, 2-render limit; 32-entry / 32 MiB display LRU, 8-entry / 256 MiB RGB16 FFV1 frame LRU and 8-entry / 128 MiB prepared-LUT LRU. Cache files have RAII lifetime and bounded leases.
+- `src-tauri/src/commands/playback.rs` + `src/components/PlaybackStage.tsx`: real-time playback — `lutlab-media://` range streaming restricted to registered clips, and 3D LUTs baked by running `haldclutsrc` through the shared FFmpeg chain (same filters as export, tetrahedral sampling in WebGL2). Limited to MP4/MOV/M4V with `auto`/`rec709` input; HDR and Sony Log stay on still-frame previews.
 - `src/components/WorkspaceStatus.tsx`: startup recovery, persistent save failures and native close coordination.
 - `src/components/WindowedList.tsx`: fixed-height window rendering above 80 rows. Keep virtual row geometry consistent with CSS.
 - `src-tauri/src/commands/workspace.rs` / `startup.rs`: bounded atomic snapshots, export exit guard and explicit storage recovery.

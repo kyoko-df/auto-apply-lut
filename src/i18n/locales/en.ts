@@ -474,6 +474,20 @@ export default {
     hintBrowser: "Local processing · source media is always preserved",
     accurateNote: "Accurate preview · grade then scale",
     fastNote: "Fast preview · scale then grade",
+    ariaPlay: "Play real-time preview",
+    ariaPause: "Pause playback",
+    liveBadge: "Live playback ·",
+    liveUnsupported:
+      "Live playback needs an MP4/MOV clip in auto or Rec.709 input",
+    hintLive: "Scrub while playing; pause to return to the exact frame preview",
+    liveApprox: "Live playback · approximate (pause for the exact frame)",
+    liveError: {
+      "webgl2-unavailable":
+        "Live playback needs WebGL2; returned to frame preview",
+      "media-decode-failed":
+        "This clip cannot be decoded live; returned to frame preview",
+      "play-failed": "Playback could not start; returned to frame preview",
+    },
   },
   previewPhoto: {
     aria: "Photo compare preview",

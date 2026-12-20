@@ -472,6 +472,20 @@ export default {
     hintBrowser: "ローカル処理 · 元の素材は常に保持",
     accurateNote: "正確プレビュー · グレーディング後にスケーリング",
     fastNote: "高速プレビュー · スケーリング後にグレーディング",
+    ariaPlay: "リアルタイム再生",
+    ariaPause: "再生を一時停止",
+    liveBadge: "ライブ再生 ·",
+    liveUnsupported:
+      "ライブ再生は auto/Rec.709 入力の MP4/MOV クリップのみ対応",
+    hintLive: "再生中はタイムラインをドラッグしてシーク。一時停止で正確なフレームプレビューに戻ります",
+    liveApprox: "ライブ再生 · 近似表示（一時停止で正確なフレームを確認）",
+    liveError: {
+      "webgl2-unavailable":
+        "ライブ再生には WebGL2 が必要です。フレームプレビューに戻りました",
+      "media-decode-failed":
+        "このクリップはライブデコードできません。フレームプレビューに戻りました",
+      "play-failed": "再生を開始できません。フレームプレビューに戻りました",
+    },
   },
   previewPhoto: {
     aria: "写真比較プレビュー",

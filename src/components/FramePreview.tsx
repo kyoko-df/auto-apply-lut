@@ -10,11 +10,30 @@ import {
   Film,
   LoaderCircle,
   Maximize2,
+  Pause,
+  Play,
   RotateCcw,
   ScanLine,
 } from "lucide-react";
 import ImageComparison from "./ImageComparison";
-import type { VideoClip, PreviewFrame } from "../workspace/types";
+import PlaybackStage, { type BakedLutTexture } from "./PlaybackStage";
+import type { VideoClip, PreviewFrame, PlaybackMedia, PlaybackLut } from "../workspace/types";
+
+const LIVE_EXTENSIONS = new Set(["mp4", "mov", "m4v"]);
+const LIVE_SPACES = new Set(["auto", "rec709"]);
+const LIVE_CODECS = /h264|avc|hevc|h265|prores|mpeg4|mjpeg/;
+
+export function livePlaybackEligible(
+  clip: VideoClip | undefined,
+  isDesktop: boolean,
+  inputColorSpace: string
+): boolean {
+  if (!clip || !isDesktop || !LIVE_SPACES.has(inputColorSpace)) return false;
+  const extension = clip.name.split(".").pop()?.toLowerCase() ?? "";
+  if (!LIVE_EXTENSIONS.has(extension)) return false;
+  const codec = (clip.info?.codec ?? "").toLowerCase();
+  return !codec || LIVE_CODECS.test(codec);
+}
 
 export const timecode = (seconds = 0) => {
   const total = Math.max(0, Math.floor(seconds));
@@ -38,11 +57,17 @@ export default function FramePreview({
 }) {
   const { t } = useTranslation();
   const [clientId] = useState(() => `workspace-${crypto.randomUUID()}`);
+  const [playbackClientId] = useState(() => `playback-${crypto.randomUUID()}`);
   const [time, setTime] = useState(0);
   const [mode, setMode] = useState<"split" | "original" | "graded">("split");
   const [analysis, setAnalysis] = useState(false);
   const [mask, setMask] = useState(false);
   const [split, setSplit] = useState(50);
+  const [playing, setPlaying] = useState(false);
+  const [mediaUrl, setMediaUrl] = useState<{ path: string; url: string } | null>(null);
+  const [bakedLut, setBakedLut] = useState<BakedLutTexture | null>(null);
+  const [liveNote, setLiveNote] = useState("");
+  const videoRef = useRef<HTMLVideoElement>(null);
   const [received, setFrame] = useState<{ key: string; data: PreviewFrame } | null>(null);
   const key = JSON.stringify([clip?.path, time, clip?.lutPath, clip?.intensity, quality, inputColorSpace, analysis, isDesktop]);
   const frame = received?.key === key ? received.data : null;
@@ -55,6 +80,8 @@ export default function FramePreview({
   const maxTime = Math.max(0, duration - 1 / fps);
   const timeRef = useRef(0);
   const pathRef = useRef<string | undefined>(undefined);
+  const liveEligible = livePlaybackEligible(clip, isDesktop, inputColorSpace);
+
   useEffect(() => {
     if (pathRef.current !== clip?.path) {
       pathRef.current = clip?.path;
@@ -62,11 +89,77 @@ export default function FramePreview({
       setTime(0);
       setFrame(null);
       setError("");
+      setPlaying(false);
+      setLiveNote("");
     }
   }, [clip?.path]);
 
   useEffect(() => {
-    if (!clip || !isDesktop) {
+    if (playing && !liveEligible) setPlaying(false);
+  }, [playing, liveEligible]);
+
+  // Allowlist registration gives the video element a streamable URL for the
+  // current clip; entries are re-registered when the path changes.
+  useEffect(() => {
+    if (!playing || !clip) return;
+    if (mediaUrl?.path === clip.path) return;
+    let stale = false;
+    invoke<PlaybackMedia>("register_playback_media", { path: clip.path })
+      .then((media) => {
+        if (!stale) setMediaUrl(media.url ? { path: clip.path, url: media.url } : null);
+      })
+      .catch((e) => {
+        if (!stale) {
+          setPlaying(false);
+          setLiveNote(errorText(e));
+        }
+      });
+    return () => {
+      stale = true;
+    };
+  }, [playing, clip, clip?.path, mediaUrl?.path]);
+
+  // The playback LUT reuses the shared FFmpeg chain: baking inputs are LUT
+  // file, strength and batch input space — all cheap to rebake on change.
+  useEffect(() => {
+    if (!playing || !clip) return;
+    if (!clip.lutPath && inputColorSpace === "auto") {
+      setBakedLut(null);
+      return;
+    }
+    let stale = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await invoke<PlaybackLut>("generate_playback_lut", {
+          request: {
+            lut_path: clip.lutPath,
+            intensity: clip.intensity / 100,
+            input_color_space: inputColorSpace,
+            client_id: playbackClientId,
+          },
+        });
+        if (stale) return;
+        const binary = atob(result.data);
+        const packed = new Uint16Array(binary.length / 2);
+        for (let i = 0; i < packed.length; i++) {
+          packed[i] = binary.charCodeAt(i * 2) | (binary.charCodeAt(i * 2 + 1) << 8);
+        }
+        setBakedLut({ size: result.size, data: packed });
+      } catch (e) {
+        if (!stale) {
+          setPlaying(false);
+          setLiveNote(errorText(e));
+        }
+      }
+    }, 150);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [playing, clip?.lutPath, clip?.intensity, inputColorSpace, playbackClientId]);
+
+  useEffect(() => {
+    if (!clip || !isDesktop || playing) {
       setBusy(false);
       if (isDesktop)
         void invoke("cancel_video_preview", { clientId }).catch(() => {});
@@ -113,6 +206,7 @@ export default function FramePreview({
     quality,
     inputColorSpace,
     analysis,
+    playing,
   ]);
 
   useEffect(
@@ -126,6 +220,27 @@ export default function FramePreview({
     const next = Math.min(maxTime, Math.max(0, value));
     timeRef.current = next;
     setTime(next);
+    if (playing && videoRef.current) videoRef.current.currentTime = next;
+  };
+
+  const togglePlay = () => {
+    if (!clip) return;
+    if (playing) {
+      const element = videoRef.current;
+      if (element) {
+        element.pause();
+        timeRef.current = element.currentTime;
+        setTime(element.currentTime);
+      }
+      setPlaying(false);
+      return;
+    }
+    setLiveNote("");
+    setFrame(null);
+    setError("");
+    // Free the still-render slot before streaming starts.
+    void invoke("cancel_video_preview", { clientId }).catch(() => {});
+    setPlaying(true);
   };
   const fullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -187,7 +302,34 @@ export default function FramePreview({
           </div>
         ) : (
           <>
-            {frame && !error && (
+            {playing ? (
+              mediaUrl?.path === clip.path ? (
+                <PlaybackStage
+                  ref={videoRef}
+                  mediaUrl={mediaUrl.url}
+                  lut={bakedLut}
+                  mode={mode}
+                  split={split}
+                  playing={playing}
+                  onTimeUpdate={(seconds) => {
+                    timeRef.current = seconds;
+                    setTime(seconds);
+                  }}
+                  onEnded={() => {
+                    setPlaying(false);
+                  }}
+                  onError={(reason) => {
+                    setPlaying(false);
+                    setLiveNote(t(`previewVideo.liveError.${reason}`));
+                  }}
+                />
+              ) : (
+                <div className="preview-message">
+                  <LoaderCircle className="spin" size={24} />
+                  <p>{t("previewVideo.loading")}</p>
+                </div>
+              )
+            ) : frame && !error ? (
               <ImageComparison
                 mask={analysis && mask ? frame.scopes?.mask : null}
                 original={frame.original_image}
@@ -204,11 +346,15 @@ export default function FramePreview({
                     : t("previewVideo.noLutLabel")
                 }
               />
-            )}
-            {!frame && !error && (
+            ) : !error ? (
               <div className="preview-message">
                 <LoaderCircle className="spin" size={24} />
                 <p>{t("previewVideo.loading")}</p>
+              </div>
+            ) : null}
+            {!playing && liveNote && (
+              <div className="preview-live-note" role="status">
+                {liveNote}
               </div>
             )}
             {error && (
@@ -238,7 +384,7 @@ export default function FramePreview({
                   : t("previewVideo.readingSpecs")}
               </span>
               <span>
-                {t("previewVideo.framePreview")}{" "}
+                {playing ? t("previewVideo.liveBadge") : t("previewVideo.framePreview")}{" "}
                 {clip.info?.fps
                   ? `${Number(clip.info.fps.toFixed(2))} fps`
                   : "—"}
@@ -248,6 +394,17 @@ export default function FramePreview({
         )}
       </div>
       <div className="transport">
+        <button
+          className="icon-button"
+          aria-label={
+            playing ? t("previewVideo.ariaPause") : t("previewVideo.ariaPlay")
+          }
+          title={!liveEligible && clip ? t("previewVideo.liveUnsupported") : undefined}
+          disabled={!clip || !duration || !liveEligible}
+          onClick={togglePlay}
+        >
+          {playing ? <Pause size={17} /> : <Play size={17} />}
+        </button>
         <div className="transport-time">
           <span>{timecode(time)}</span>
           <span className="muted">/ {timecode(duration)}</span>
@@ -290,11 +447,17 @@ export default function FramePreview({
       </div>
       <div className="preview-footnote">
         <span className="tiny-dot" />
-        {clip ? t("previewVideo.hintDesktop") : t("previewVideo.hintBrowser")}
+        {clip
+          ? playing
+            ? t("previewVideo.hintLive")
+            : t("previewVideo.hintDesktop")
+          : t("previewVideo.hintBrowser")}
         <span>
-          {quality === "accurate"
-            ? t("previewVideo.accurateNote")
-            : t("previewVideo.fastNote")}
+          {playing
+            ? t("previewVideo.liveApprox")
+            : quality === "accurate"
+              ? t("previewVideo.accurateNote")
+              : t("previewVideo.fastNote")}
         </span>
       </div>
     </section>

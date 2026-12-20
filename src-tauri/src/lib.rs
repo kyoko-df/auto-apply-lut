@@ -75,6 +75,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::preview::PreviewState::default())
         .manage(commands::photo::PhotoPreviewState::default())
+        .manage(commands::playback::PlaybackState::default())
+        .register_uri_scheme_protocol("lutlab-media", |context, request| {
+            let state = context.app_handle().state::<commands::playback::PlaybackState>();
+            commands::playback::serve_media(&state, &request)
+        })
         .manage(core::photo::processor::PhotoProcessor::default())
         .manage(lut_manager)
         .manage(gpu_manager)
@@ -126,6 +131,8 @@ pub fn run() {
             commands::photo::start_photo_batch_processing,
             commands::preview::generate_video_preview,
             commands::preview::cancel_video_preview,
+            commands::playback::register_playback_media,
+            commands::playback::generate_playback_lut,
             // LUT
             commands::lut_manager::validate_lut_file,
             commands::lut_manager::get_lut_info,

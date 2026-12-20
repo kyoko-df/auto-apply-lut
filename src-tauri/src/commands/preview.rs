@@ -26,8 +26,8 @@ const FRAME_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const LUT_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const LUT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const IMAGE_BYTES: u64 = 16 * 1024 * 1024;
-const PREVIEW_TIMEOUT: Duration = Duration::from_secs(30);
-const CANCELLED: &str = "\u{1f}preview.cancelled\u{1f}\u{1f}预览已取消";
+pub(crate) const PREVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CANCELLED: &str = "\u{1f}preview.cancelled\u{1f}\u{1f}预览已取消";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -257,6 +257,26 @@ fn validate_request(request: &VideoPreviewRequest) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) async fn resolve_ffmpeg_path(
+    config_manager: &Mutex<ConfigManager>,
+) -> Result<PathBuf, String> {
+    let configured_path = config_manager
+        .lock()
+        .map_err(|error| error.to_string())?
+        .get_config()
+        .ffmpeg_path
+        .clone()
+        .filter(|path| !path.trim().is_empty());
+    if let Some(path) = configured_path {
+        Ok(PathBuf::from(path))
+    } else {
+        tokio::task::spawn_blocking(crate::core::ffmpeg::discover_ffmpeg_path)
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+}
+
 #[tauri::command]
 pub async fn generate_video_preview(
     request: VideoPreviewRequest,
@@ -266,21 +286,7 @@ pub async fn generate_video_preview(
     // Registration inside generate_with_resolver precedes polling this future.
     // A delayed discovery can therefore never cancel a newer render afterward.
     generate_with_resolver(request, &preview_state, async {
-        let configured_path = config_manager
-            .lock()
-            .map_err(|error| error.to_string())?
-            .get_config()
-            .ffmpeg_path
-            .clone()
-            .filter(|path| !path.trim().is_empty());
-        if let Some(path) = configured_path {
-            Ok(PathBuf::from(path))
-        } else {
-            tokio::task::spawn_blocking(crate::core::ffmpeg::discover_ffmpeg_path)
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())
-        }
+        resolve_ffmpeg_path(&config_manager).await
     })
     .await
 }
@@ -374,7 +380,7 @@ async fn generate_with_state(
     .await
 }
 
-async fn fingerprint(path: &Path, hasher: &mut Sha256) -> Result<PathBuf, String> {
+pub(crate) async fn fingerprint(path: &Path, hasher: &mut Sha256) -> Result<PathBuf, String> {
     let path = fs::canonicalize(path).await.map_err(|error| {
         ui_err_p(
             "fs.read_file",
@@ -556,7 +562,7 @@ async fn generate_cached(
     Ok(response)
 }
 
-fn temporary_directory(prefix: &str) -> Result<tempfile::TempDir, String> {
+pub(crate) fn temporary_directory(prefix: &str) -> Result<tempfile::TempDir, String> {
     tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
@@ -801,7 +807,10 @@ async fn analyze_scope_image(
     .map_err(|e| e.to_string())?
 }
 
-async fn run_preview(mut command: Command, token: &CancellationToken) -> Result<(), String> {
+pub(crate) async fn run_preview(
+    mut command: Command,
+    token: &CancellationToken,
+) -> Result<(), String> {
     if token.is_cancelled() {
         return Err(CANCELLED.into());
     }

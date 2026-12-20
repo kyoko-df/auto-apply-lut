@@ -8,6 +8,7 @@ pub mod gpu_manager;
 pub mod lut_library;
 pub mod lut_manager;
 pub mod photo;
+pub mod playback;
 pub mod preview;
 pub mod processor;
 pub mod startup;

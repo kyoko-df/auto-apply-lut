@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import FramePreview from "./FramePreview";
-import type { Clip } from "../workspace/types";
+import FramePreview, { livePlaybackEligible } from "./FramePreview";
+import type { Clip, VideoClip } from "../workspace/types";
 import i18n from "../i18n";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -142,5 +142,82 @@ describe("real frame preview", () => {
     expect(invoke).toHaveBeenCalledWith("cancel_video_preview", {
       clientId: expect.stringMatching(/^workspace-/),
     });
+  });
+});
+
+describe("live playback", () => {
+  it("is only eligible for decodable SDR clips", () => {
+    expect(livePlaybackEligible(clip as VideoClip, true, "auto")).toBe(true);
+    expect(livePlaybackEligible(clip as VideoClip, true, "rec709")).toBe(true);
+    expect(livePlaybackEligible(clip as VideoClip, true, "rec2020-pq")).toBe(false);
+    expect(livePlaybackEligible(clip as VideoClip, true, "sony-slog3")).toBe(false);
+    expect(
+      livePlaybackEligible(
+        { ...clip, name: "a.mkv", path: "/a.mkv" } as VideoClip,
+        true,
+        "auto"
+      )
+    ).toBe(false);
+    expect(livePlaybackEligible(clip as VideoClip, false, "auto")).toBe(false);
+    expect(livePlaybackEligible(undefined, true, "auto")).toBe(false);
+    expect(
+      livePlaybackEligible(
+        { ...clip, info: { ...clip.info!, codec: "vp9" } } as VideoClip,
+        true,
+        "auto"
+      )
+    ).toBe(false);
+  });
+
+  it("registers the clip and returns to frame preview when WebGL2 is missing", async () => {
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "register_playback_media"
+        ? Promise.resolve({ url: "lutlab-media://localhost/token" })
+        : Promise.resolve(result)
+    );
+    const { container } = render(
+      <FramePreview clip={clip} isDesktop onImport={() => {}} />
+    );
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "播放实时回放" }));
+    await settle();
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("register_playback_media", {
+      path: "/a.mp4",
+    });
+    // jsdom has no WebGL2; the stage reports the failure and the app notes it.
+    const note = container.querySelector(".preview-live-note");
+    expect(note?.textContent).toBeTruthy();
+    // Still-frame preview resumes after the fallback.
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "generate_video_preview")
+        .length
+    ).toBeGreaterThan(0);
+  });
+
+  it("stays disabled for unsupported containers and color spaces", async () => {
+    const mkv = { ...clip, name: "a.mkv", path: "/a.mkv" } as VideoClip;
+    const { rerender } = render(
+      <FramePreview clip={mkv} isDesktop onImport={() => {}} />
+    );
+    await settle();
+    expect(
+      screen.getByRole("button", { name: "播放实时回放" })
+    ).toBeDisabled();
+    rerender(
+      <FramePreview
+        clip={clip}
+        isDesktop
+        onImport={() => {}}
+        inputColorSpace="rec2020-pq"
+      />
+    );
+    expect(
+      screen.getByRole("button", { name: "播放实时回放" })
+    ).toBeDisabled();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "register_playback_media",
+      expect.anything()
+    );
   });
 });

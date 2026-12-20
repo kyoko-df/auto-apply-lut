@@ -1001,6 +1001,38 @@
   padding: 3px 5px;
   border-radius: 3px;
 }
+.playback-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.playback-video {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.playback-canvas {
+  display: block;
+}
+.preview-live-note {
+  position: absolute;
+  top: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  background: #2a1d14ee;
+  border: 1px solid #a3652d55;
+  color: #e8c9a8;
+  max-width: 75%;
+  text-align: center;
+}
 .transport {
   height: 47px;
   display: flex;

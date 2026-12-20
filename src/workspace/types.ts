@@ -101,6 +101,17 @@ export interface PreviewFrame {
   cached: boolean;
 }
 
+export interface PlaybackMedia {
+  url: string;
+}
+export interface PlaybackLut {
+  /** Samples per axis; the 3D texture is size³ RGBA after upload. */
+  size: number;
+  /** Base64 little-endian u16 RGB triplets in x=r / y=g / z=b texel order. */
+  data: string;
+  cached: boolean;
+}
+
 interface MediaItemBase {
   id: string;
   path: string;
