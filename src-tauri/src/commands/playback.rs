@@ -404,6 +404,9 @@ fn parse_range(header: &str, len: u64) -> Result<Option<(u64, u64)>, ()> {
         } else {
             end.trim().parse::<u64>().map_err(|_| ())?
         };
+        if end < start {
+            return Err(());
+        }
         Ok(Some((start, end.min(len - 1))))
     }
 }
@@ -560,6 +563,7 @@ mod tests {
         assert_eq!(parse_range("bytes=0-0,200-300", len).unwrap(), Some((0, 0)));
         assert!(parse_range("bytes=1200-", len).is_err());
         assert!(parse_range("bytes=-0", len).is_err());
+        assert!(parse_range("bytes=500-100", len).is_err());
         // Other range units are ignored, not errors.
         assert_eq!(parse_range("items=0-1", len).unwrap(), None);
         assert_eq!(parse_range("bytes=0-499", 0), Err(()));

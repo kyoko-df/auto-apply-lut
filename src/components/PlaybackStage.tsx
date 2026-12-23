@@ -11,7 +11,7 @@ const VERTEX = `#version 300 es
 layout(location=0) in vec2 a_pos;
 out vec2 v_uv;
 void main() {
-  v_uv = vec2((a_pos.x + 1.0) * 0.5, (a_pos.y + 1.0) * 0.5);
+  v_uv = vec2((a_pos.x + 1.0) * 0.5, (1.0 - a_pos.y) * 0.5);
   gl_Position = vec4(a_pos, 0.0, 1.0);
 }`;
 
@@ -50,9 +50,9 @@ vec3 grade(vec3 c) {
   if (f.x >= f.y) {
     if (f.y >= f.z)      return c000 + (c100 - c000) * f.x + (c110 - c100) * f.y + (c111 - c110) * f.z;
     else if (f.x >= f.z) return c000 + (c100 - c000) * f.x + (c101 - c100) * f.z + (c111 - c101) * f.y;
-    else                 return c000 + (c101 - c000) * f.z + (c100 - c101) * f.x + (c111 - c101) * f.y;
+    else                 return c000 + (c001 - c000) * f.z + (c101 - c001) * f.x + (c111 - c101) * f.y;
   }
-  if (f.x >= f.z)       return c000 + (c110 - c000) * f.y + (c100 - c110) * f.x + (c111 - c110) * f.z;
+  if (f.x >= f.z)       return c000 + (c010 - c000) * f.y + (c110 - c010) * f.x + (c111 - c110) * f.z;
   else if (f.y >= f.z)  return c000 + (c010 - c000) * f.y + (c011 - c010) * f.z + (c111 - c011) * f.x;
   else                  return c000 + (c001 - c000) * f.z + (c011 - c001) * f.y + (c111 - c011) * f.x;
 }
@@ -69,6 +69,8 @@ void main() {
 
 interface GlHandles {
   gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  buffer: WebGLBuffer;
   frameTex: WebGLTexture;
   lutTex: WebGLTexture;
   uniforms: Record<string, WebGLUniformLocation | null>;
@@ -108,10 +110,9 @@ function initGl(canvas: HTMLCanvasElement): GlHandles | null {
   );
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
   const frameTex = gl.createTexture();
   const lutTex = gl.createTexture();
-  if (!frameTex || !lutTex) return null;
+  if (!buffer || !frameTex || !lutTex) return null;
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, frameTex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -139,7 +140,7 @@ function initGl(canvas: HTMLCanvasElement): GlHandles | null {
   }
   gl.uniform1i(uniforms.u_frame, 0);
   gl.uniform1i(uniforms.u_lut, 1);
-  return { gl, frameTex, lutTex, uniforms };
+  return { gl, program, buffer, frameTex, lutTex, uniforms };
 }
 
 const PlaybackStage = forwardRef<
@@ -262,7 +263,7 @@ const PlaybackStage = forwardRef<
     if (elementWithVfc.requestVideoFrameCallback) {
       const onFrame = () => {
         markDirty();
-        elementWithVfc.requestVideoFrameCallback?.(onFrame);
+        vfcId = elementWithVfc.requestVideoFrameCallback?.(onFrame) ?? 0;
       };
       vfcId = elementWithVfc.requestVideoFrameCallback(onFrame) ?? 0;
       rafId = requestAnimationFrame(pump);
@@ -273,7 +274,13 @@ const PlaybackStage = forwardRef<
       cancelAnimationFrame(rafId);
       if (vfcId) elementWithVfc.cancelVideoFrameCallback?.(vfcId);
       handlesRef.current = null;
-      handles.gl.getExtension("WEBGL_lose_context")?.loseContext();
+      // StrictMode remounts reuse this canvas and its context, so release only
+      // the resources; losing the context would break the next initGl.
+      const { gl, program, buffer, frameTex, lutTex } = handles;
+      gl.deleteTexture(frameTex);
+      gl.deleteTexture(lutTex);
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaUrl]);
@@ -309,7 +316,7 @@ const PlaybackStage = forwardRef<
     );
     markDirty();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lut]);
+  }, [lut, mediaUrl]);
 
   useEffect(() => {
     markDirty();
