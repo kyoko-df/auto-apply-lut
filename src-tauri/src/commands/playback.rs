@@ -11,6 +11,7 @@
 use crate::commands::preview::{
     fingerprint, resolve_ffmpeg_path, run_preview, temporary_directory, PreviewState, CANCELLED,
 };
+use crate::database::{queries::video::get_video_by_path, DatabaseManager};
 use crate::types::ui_err;
 use crate::utils::config::ConfigManager;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -18,41 +19,69 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-const MEDIA_TOKENS: usize = 512;
+const MEDIA_TOKENS: usize = 16;
+static MEDIA_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const BAKED_LUT_ENTRIES: usize = 8;
 const BAKED_LUT_BYTES: usize = 16 * 1024 * 1024;
-const CHUNK_BYTES: u64 = 32 * 1024 * 1024;
-const WHOLE_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 const CLUT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct PlaybackState {
-    /// Token → canonical media path. Only registered clips may be streamed.
-    media: Mutex<VecDeque<(String, PathBuf)>>,
+    media: Mutex<VecDeque<(String, Arc<MediaFile>)>>,
     /// Baked LUT bytes: little-endian u16 RGB triplets, x=r / y=g / z=b order.
     luts: Mutex<VecDeque<(String, Arc<Vec<u8>>, usize)>>,
     lut_bytes: Mutex<usize>,
 }
 
+struct MediaFile {
+    // Pin the opened file: replacing a path must not redirect an active token.
+    file: Mutex<std::fs::File>,
+    mime: &'static str,
+    len: u64,
+}
+
 impl PlaybackState {
-    fn lookup(&self, token: &str) -> Option<PathBuf> {
+    fn lookup(&self, token: &str) -> Option<Arc<MediaFile>> {
         self.media
             .lock()
             .ok()?
             .iter()
             .find(|(id, _)| id == token)
-            .map(|(_, path)| path.clone())
+            .map(|(_, file)| file.clone())
+    }
+
+    fn register(&self, file: MediaFile) -> Result<PlaybackMedia, String> {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut media = self.media.lock().map_err(|error| error.to_string())?;
+        if media.len() >= MEDIA_TOKENS {
+            media.pop_front();
+        }
+        media.push_back((token.clone(), Arc::new(file)));
+        let url = if cfg!(windows) || cfg!(target_os = "android") {
+            format!("http://lutlab-media.localhost/{token}")
+        } else {
+            format!("lutlab-media://localhost/{token}")
+        };
+        Ok(PlaybackMedia { token, url })
+    }
+
+    fn revoke(&self, token: &str) -> Result<(), String> {
+        let mut media = self.media.lock().map_err(|error| error.to_string())?;
+        media.retain(|(id, _)| id != token);
+        Ok(())
     }
 }
 
 #[derive(Debug, Serialize)]
 pub struct PlaybackMedia {
+    pub token: String,
     pub url: String,
 }
 
@@ -60,36 +89,60 @@ pub struct PlaybackMedia {
 pub async fn register_playback_media(
     path: String,
     state: State<'_, PlaybackState>,
+    db: State<'_, DatabaseManager>,
 ) -> Result<PlaybackMedia, String> {
-    let path = tokio::fs::canonicalize(Path::new(&path))
+    let db = db.inner().clone();
+    let file = tokio::task::spawn_blocking(move || open_media(&db, &path))
         .await
-        .map_err(|error| {
-            ui_err(
-                "playback.media_missing",
-                format!("无法读取视频文件：{error}"),
-            )
-        })?;
-    if !tokio::fs::metadata(&path)
-        .await
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err(ui_err("playback.media_missing", "请选择视频文件"));
-    }
-    let token = uuid::Uuid::new_v4().simple().to_string();
-    let mut media = state.media.lock().map_err(|error| error.to_string())?;
-    media.retain(|(_, existing)| existing != &path);
-    while media.len() >= MEDIA_TOKENS {
-        media.pop_front();
-    }
-    media.push_back((token.clone(), path));
-    drop(media);
-    let url = if cfg!(windows) || cfg!(target_os = "android") {
-        format!("http://lutlab-media.localhost/{token}")
-    } else {
-        format!("lutlab-media://localhost/{token}")
+        .map_err(|error| error.to_string())??;
+    state.register(file)
+}
+
+#[tauri::command]
+pub async fn unregister_playback_media(
+    token: String,
+    state: State<'_, PlaybackState>,
+) -> Result<(), String> {
+    state.revoke(&token)
+}
+
+fn open_media(db: &DatabaseManager, path: &str) -> Result<MediaFile, String> {
+    let invalid = || {
+        ui_err(
+            "playback.media_missing",
+            "请重新导入有效的 MP4、MOV 或 M4V 视频",
+        )
     };
-    Ok(PlaybackMedia { url })
+    let mime = media_mime(Path::new(path)).ok_or_else(invalid)?;
+    let record = {
+        let connection = db.connection();
+        let conn = connection.lock().map_err(|e| e.to_string())?;
+        get_video_by_path(&conn, path).map_err(|e| e.to_string())?
+    }
+    .filter(|v| v.width.unwrap_or(0) > 0 && v.height.unwrap_or(0) > 0)
+    .ok_or_else(invalid)?;
+    let canonical = std::fs::canonicalize(path).map_err(|_| invalid())?;
+    if media_mime(&canonical) != Some(mime) || !canonical.is_file() {
+        return Err(invalid());
+    }
+    let mut file = std::fs::File::open(canonical).map_err(|_| invalid())?;
+    let metadata = file.metadata().map_err(|_| invalid())?;
+    if !metadata.is_file() || metadata.len() != record.file_size as u64 {
+        return Err(invalid());
+    }
+    let mut header = [0; 8];
+    file.read_exact(&mut header).map_err(|_| invalid())?;
+    if !matches!(
+        &header[4..],
+        b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip"
+    ) {
+        return Err(invalid());
+    }
+    Ok(MediaFile {
+        file: Mutex::new(file),
+        mime,
+        len: metadata.len(),
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,10 +274,7 @@ pub async fn generate_playback_lut(
     let bytes = Arc::new(bytes);
     {
         let mut luts = playback_state.luts.lock().map_err(|e| e.to_string())?;
-        let mut budget = playback_state
-            .lut_bytes
-            .lock()
-            .map_err(|e| e.to_string())?;
+        let mut budget = playback_state.lut_bytes.lock().map_err(|e| e.to_string())?;
         let size = bytes.len();
         if size <= BAKED_LUT_BYTES {
             while luts.len() >= BAKED_LUT_ENTRIES || *budget + size > BAKED_LUT_BYTES {
@@ -272,12 +322,10 @@ async fn bake_lut(
         .map_err(|error| error.to_string())?;
         let lut_filter = match lut_path {
             Some(path) => {
-                let prepared = crate::core::ffmpeg::lut::prepare_luts(
-                    &[path.to_path_buf()],
-                    directory.path(),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
+                let prepared =
+                    crate::core::ffmpeg::lut::prepare_luts(&[path.to_path_buf()], directory.path())
+                        .await
+                        .map_err(|error| error.to_string())?;
                 crate::core::ffmpeg::lut::build_lut_filter(&prepared, request.intensity)
                     .map_err(|error| error.to_string())?
             }
@@ -335,10 +383,7 @@ async fn bake_lut(
     // haldclutsrc level L produces (L³)² pixels covering a (L²)³ grid.
     let side = level.pow(3) as usize;
     if image.width() as usize != side || image.height() as usize != side {
-        return Err(ui_err(
-            "playback.bake_failed",
-            "回放 LUT 烘焙结果尺寸异常",
-        ));
+        return Err(ui_err("playback.bake_failed", "回放 LUT 烘焙结果尺寸异常"));
     }
     let grid = request.grid as usize;
     // FFmpeg's haldclutsrc sweeps red fastest, then green, then blue — the same
@@ -358,7 +403,7 @@ async fn bake_lut(
 // ---------------------------------------------------------------------------
 // lutlab-media:// streaming
 
-fn media_mime(path: &Path) -> &'static str {
+fn media_mime(path: &Path) -> Option<&'static str> {
     match path
         .extension()
         .and_then(|value| value.to_str())
@@ -366,14 +411,9 @@ fn media_mime(path: &Path) -> &'static str {
         .to_ascii_lowercase()
         .as_str()
     {
-        "mp4" | "m4v" => "video/mp4",
-        "mov" => "video/quicktime",
-        "webm" => "video/webm",
-        "mkv" => "video/x-matroska",
-        "avi" => "video/x-msvideo",
-        "wmv" => "video/x-ms-wmv",
-        "flv" => "video/x-flv",
-        _ => "application/octet-stream",
+        "mp4" | "m4v" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
     }
 }
 
@@ -430,84 +470,73 @@ fn media_response(
     builder.body(body).unwrap()
 }
 
-fn read_slice(path: &Path, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
-    let mut file = std::fs::File::open(path)?;
+fn read_slice(media: &MediaFile, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+    let mut file = media
+        .file
+        .lock()
+        .map_err(|_| std::io::Error::other("media lock"))?;
     file.seek(SeekFrom::Start(start))?;
-    let mut body = Vec::with_capacity((end - start + 1).min(CHUNK_BYTES) as usize);
-    file.take(end - start + 1).read_to_end(&mut body)?;
+    let mut body = vec![0; (end - start + 1) as usize];
+    file.read_exact(&mut body)?;
     Ok(body)
 }
 
-/// Serve an allowlisted clip to the webview with HTTP range support. The
-/// handler runs synchronously inside the scheme callback, so reads stay
-/// bounded per request; the webview resumes with further ranges as needed.
-pub fn serve_media(
+/// Wait for capacity before looking up the token so queued seeks expire on pause.
+pub async fn serve_media(
     state: &PlaybackState,
     request: &tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
-    let token = request
-        .uri()
-        .path()
-        .rsplit('/')
-        .next()
-        .unwrap_or_default();
-    let path = if token.is_empty() {
-        None
-    } else {
-        state.lookup(token)
-    };
-    let Some(path) = path else {
+    let token = request.uri().path().rsplit('/').next().unwrap_or_default();
+    let permit = MEDIA_READS.acquire().await.expect("static media semaphore");
+    let Some(media) = state.lookup(token) else {
         return media_response(404, "text/plain", b"not found".to_vec(), &[]);
     };
-    let mime = media_mime(&path);
-    let Ok(len) = path.metadata().map(|metadata| metadata.len()) else {
-        return media_response(404, "text/plain", b"not found".to_vec(), &[]);
-    };
+    let (mime, len) = (media.mime, media.len);
+    if request.method() == tauri::http::Method::HEAD {
+        let mut response = media_response(200, mime, vec![], &[]);
+        response.headers_mut().insert("Content-Length", len.into());
+        return response;
+    }
+    if request.method() != tauri::http::Method::GET {
+        return media_response(405, "text/plain", vec![], &[("Allow", "GET, HEAD".into())]);
+    }
     let range = request
         .headers()
         .get("range")
         .and_then(|value| value.to_str().ok())
         .map(|header| parse_range(header, len));
-    match range {
-        Some(Ok(Some((start, end)))) => {
-            let capped = end.min(start + CHUNK_BYTES - 1);
-            match read_slice(&path, start, capped) {
-                Ok(body) => media_response(
-                    206,
-                    mime,
-                    body,
-                    &[("Content-Range", format!("bytes {start}-{capped}/{len}"))],
-                ),
-                Err(_) => media_response(500, "text/plain", b"read failed".to_vec(), &[]),
-            }
+    let (start, end, status) = match range {
+        Some(Ok(Some((start, end)))) => (start, end.min(start + CHUNK_BYTES - 1), 206),
+        Some(Err(())) => {
+            return media_response(
+                416,
+                "text/plain",
+                vec![],
+                &[("Content-Range", format!("bytes */{len}"))],
+            )
         }
-        // No Range header (or a non-bytes unit): whole file when small, else
-        // the first chunk so the client learns the total from Content-Range.
-        Some(Ok(None)) | None => {
-            if len <= WHOLE_FILE_BYTES {
-                match read_slice(&path, 0, len.saturating_sub(1)) {
-                    Ok(body) => media_response(200, mime, body, &[]),
-                    Err(_) => media_response(500, "text/plain", b"read failed".to_vec(), &[]),
-                }
-            } else {
-                let end = CHUNK_BYTES.min(len) - 1;
-                match read_slice(&path, 0, end) {
-                    Ok(body) => media_response(
-                        206,
-                        mime,
-                        body,
-                        &[("Content-Range", format!("bytes 0-{end}/{len}"))],
-                    ),
-                    Err(_) => media_response(500, "text/plain", b"read failed".to_vec(), &[]),
-                }
-            }
-        }
-        Some(Err(())) => media_response(
-            416,
-            "text/plain",
-            b"range not satisfiable".to_vec(),
-            &[("Content-Range", format!("bytes */{len}"))],
-        ),
+        _ if len <= CHUNK_BYTES => (0, len - 1, 200),
+        // Tauri buffers the entire response. Never send an unsolicited 206 or
+        // allocate a whole large clip for clients that cannot request ranges.
+        _ => return media_response(413, "text/plain", b"Range required".to_vec(), &[]),
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        read_slice(&media, start, end)
+    })
+    .await;
+    let Ok(Ok(body)) = read else {
+        return media_response(500, "text/plain", b"read failed".to_vec(), &[]);
+    };
+    if status == 206 {
+        media_response(
+            206,
+            mime,
+            body,
+            &[("Content-Range", format!("bytes {start}-{end}/{len}"))],
+        )
+    } else {
+        media_response(200, mime, body, &[])
     }
 }
 
@@ -532,7 +561,13 @@ mod tests {
             input.input_color_space = space.into();
             assert!(validate_request(&input).is_ok(), "{space}");
         }
-        for space in ["rec2020-pq", "rec2020-hlg", "sony-slog3", "sony-slog3-cine", "bogus"] {
+        for space in [
+            "rec2020-pq",
+            "rec2020-hlg",
+            "sony-slog3",
+            "sony-slog3-cine",
+            "bogus",
+        ] {
             let mut input = request();
             input.input_color_space = space.into();
             assert!(validate_request(&input).is_err(), "{space}");
@@ -559,7 +594,10 @@ mod tests {
         assert_eq!(parse_range("bytes=0-499", len).unwrap(), Some((0, 499)));
         assert_eq!(parse_range("bytes=500-", len).unwrap(), Some((500, 999)));
         assert_eq!(parse_range("bytes=-100", len).unwrap(), Some((900, 999)));
-        assert_eq!(parse_range("bytes=950-5000", len).unwrap(), Some((950, 999)));
+        assert_eq!(
+            parse_range("bytes=950-5000", len).unwrap(),
+            Some((950, 999))
+        );
         assert_eq!(parse_range("bytes=0-0,200-300", len).unwrap(), Some((0, 0)));
         assert!(parse_range("bytes=1200-", len).is_err());
         assert!(parse_range("bytes=-0", len).is_err());
@@ -569,38 +607,163 @@ mod tests {
         assert_eq!(parse_range("bytes=0-499", 0), Err(()));
     }
 
-    #[test]
-    fn media_registry_only_serves_registered_paths() {
-        let state = PlaybackState::default();
-        assert!(state.lookup("missing").is_none());
-        let directory = tempfile::tempdir().unwrap();
-        let clip = directory.path().join("clip.mp4");
-        std::fs::write(&clip, b"data").unwrap();
-        let canonical = std::fs::canonicalize(&clip).unwrap();
-        {
-            let mut media = state.media.lock().unwrap();
-            media.push_back(("token1".into(), canonical.clone()));
-        }
-        assert_eq!(state.lookup("token1"), Some(canonical));
-        assert!(state.lookup("other").is_none());
+    fn record_clip(db: &DatabaseManager, path: &Path) {
+        let info = serde_json::from_value(serde_json::json!({
+            "path": path, "filename": "clip.mp4", "size": path.metadata().unwrap().len(),
+            "width": 1280, "height": 720, "codec": "h264"
+        }))
+        .unwrap();
+        crate::database::runtime::upsert_video_info(db, &info).unwrap();
     }
 
     #[test]
-    fn media_registration_is_bounded() {
+    fn registration_requires_imported_video_and_expires_old_tokens() {
         let state = PlaybackState::default();
-        let mut media = state.media.lock().unwrap();
-        for index in 0..(MEDIA_TOKENS + 10) {
-            media.push_back((format!("token-{index}"), PathBuf::from(format!("/{index}"))));
-            while media.len() >= MEDIA_TOKENS {
-                media.pop_front();
-            }
+        let db = DatabaseManager::in_memory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let clip = directory.path().join("片段.MP4");
+        let path = clip.to_str().unwrap();
+        std::fs::write(&clip, b"0000ftypisom").unwrap();
+        assert!(open_media(&db, path).is_err());
+        record_clip(&db, &clip);
+        let first = state.register(open_media(&db, path).unwrap()).unwrap();
+        for _ in 0..MEDIA_TOKENS {
+            state.register(open_media(&db, path).unwrap()).unwrap();
         }
-        assert!(media.len() < MEDIA_TOKENS);
+        assert!(state.lookup(&first.token).is_none());
+        std::fs::write(&clip, b"not a video!").unwrap();
+        assert!(open_media(&db, path).is_err());
+        let other = directory.path().join("clip.mkv");
+        std::fs::write(&other, b"0000ftypisom").unwrap();
+        record_clip(&db, &other);
+        assert!(open_media(&db, other.to_str().unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn media_serves_bounded_ranges_and_revokes_individual_sessions() {
+        let state = PlaybackState::default();
+        let db = DatabaseManager::in_memory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let clip = directory.path().join("clip.mov");
+        let path = clip.to_str().unwrap();
+        std::fs::write(&clip, b"0000ftypisom").unwrap();
+        record_clip(&db, &clip);
+        let register = || state.register(open_media(&db, path).unwrap()).unwrap();
+        let old = register();
+        let current = register();
+        state.revoke(&old.token).unwrap();
+        let request = |url: &str, method: &str, range: Option<&str>| {
+            let mut builder = tauri::http::Request::builder().uri(url).method(method);
+            if let Some(range) = range {
+                builder = builder.header("Range", range);
+            }
+            builder.body(vec![]).unwrap()
+        };
+        assert_eq!(
+            serve_media(&state, &request(&old.url, "GET", None))
+                .await
+                .status(),
+            404
+        );
+        let get = |range| request(&current.url, "GET", range);
+        let full = serve_media(&state, &get(None)).await;
+        assert_eq!(full.status(), 200);
+        assert_eq!(full.body(), b"0000ftypisom");
+        let partial = serve_media(&state, &get(Some("bytes=4-7"))).await;
+        assert_eq!(partial.status(), 206);
+        assert_eq!(partial.headers()["Content-Range"], "bytes 4-7/12");
+        assert_eq!(partial.body(), b"ftyp");
+        assert_eq!(
+            serve_media(&state, &get(Some("bytes=12-"))).await.status(),
+            416
+        );
+        let head = serve_media(&state, &request(&current.url, "HEAD", None)).await;
+        assert_eq!(head.headers()["Content-Length"], "12");
+        assert!(head.body().is_empty());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&clip)
+            .unwrap()
+            .set_len(CHUNK_BYTES + 1)
+            .unwrap();
+        assert!(open_media(&db, path).is_err());
+        record_clip(&db, &clip);
+        let large = register();
+        assert_eq!(
+            serve_media(&state, &request(&large.url, "GET", None))
+                .await
+                .status(),
+            413
+        );
+        let chunk = serve_media(&state, &request(&large.url, "GET", Some("bytes=0-"))).await;
+        assert_eq!(chunk.body().len() as u64, CHUNK_BYTES);
+        assert_eq!(chunk.headers()["Content-Range"], "bytes 0-8388607/8388609");
+    }
+
+    #[tokio::test]
+    async fn probed_clip_streams_original_bytes() {
+        let Ok((ffmpeg, ffprobe)) = crate::core::ffmpeg::discover_ffmpeg_pair() else {
+            assert!(
+                std::env::var_os("LUTLAB_REQUIRE_MEDIA_TESTS").is_none(),
+                "FFmpeg and FFprobe required"
+            );
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let clip = directory.path().join("回放 sample.mp4");
+        let output = Command::new(&ffmpeg)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=160x90:r=10:d=1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+            ])
+            .arg(&clip)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let manager = crate::core::video::VideoManager::with_paths(
+            ffmpeg.to_string_lossy().into_owned(),
+            ffprobe.to_string_lossy().into_owned(),
+        );
+        let info = manager.get_video_info(&clip).await.unwrap();
+        let db = DatabaseManager::in_memory().unwrap();
+        crate::database::runtime::upsert_video_info(&db, &info).unwrap();
+        let state = PlaybackState::default();
+        let session = state
+            .register(open_media(&db, clip.to_str().unwrap()).unwrap())
+            .unwrap();
+        let request = tauri::http::Request::builder()
+            .uri(session.url)
+            .header("Range", "bytes=-256")
+            .body(vec![])
+            .unwrap();
+        let response = serve_media(&state, &request).await;
+        let bytes = std::fs::read(&clip).unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.body(), &bytes[bytes.len() - 256..]);
     }
 
     #[tokio::test]
     async fn baked_lut_matches_the_shared_filter_chain() {
         let Ok(ffmpeg) = crate::core::ffmpeg::discover_ffmpeg_path() else {
+            assert!(
+                std::env::var_os("LUTLAB_REQUIRE_MEDIA_TESTS").is_none(),
+                "FFmpeg required"
+            );
             eprintln!("FFmpeg unavailable; skipping bake integration test");
             return;
         };
@@ -619,9 +782,7 @@ mod tests {
         let mut input = request();
         input.lut_path = Some(lut.to_string_lossy().into());
         input.intensity = 1.0;
-        let baked = bake_lut(&input, &ffmpeg, Some(&lut), &token)
-            .await
-            .unwrap();
+        let baked = bake_lut(&input, &ffmpeg, Some(&lut), &token).await.unwrap();
         let grid = input.grid as usize;
         assert_eq!(baked.len(), grid * grid * grid * 3 * 2);
         let sample = |r: usize, g: usize, b: usize| -> [u16; 3] {
@@ -635,7 +796,10 @@ mod tests {
         };
         let white = sample(grid - 1, grid - 1, grid - 1);
         for channel in white {
-            assert!(channel < 4096, "inverted white should be near black: {channel}");
+            assert!(
+                channel < 4096,
+                "inverted white should be near black: {channel}"
+            );
         }
         let black = sample(0, 0, 0);
         for channel in black {
@@ -655,7 +819,10 @@ mod tests {
         let r = u16::from_le_bytes([baked[at * 6], baked[at * 6 + 1]]);
         let g = u16::from_le_bytes([baked[at * 6 + 2], baked[at * 6 + 3]]);
         let b = u16::from_le_bytes([baked[at * 6 + 4], baked[at * 6 + 5]]);
-        assert!(r > 64000 && g > 64000 && b < 2000, "identity r={r} g={g} b={b}");
+        assert!(
+            r > 64000 && g > 64000 && b < 2000,
+            "identity r={r} g={g} b={b}"
+        );
 
         // The Rec.709 interpretation runs its zscale normalization over the
         // CLUT and stays near-identity for full-range RGB input.

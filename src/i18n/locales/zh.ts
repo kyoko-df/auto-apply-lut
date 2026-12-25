@@ -455,7 +455,8 @@ export default {
     ariaPlay: "播放实时回放",
     ariaPause: "暂停回放",
     liveBadge: "实时回放 ·",
-    liveUnsupported: "实时回放仅支持自动/Rec.709 色彩空间的 MP4/MOV 片段",
+    pauseForScopes: "暂停后可查看直方图和高光遮罩",
+    liveUnsupported: "实时回放仅支持自动或 Rec.709 输入下的 SDR 视频（MP4/MOV/M4V）",
     hintLive: "播放中可拖动时间轴跳帧，暂停后回到精确帧预览",
     liveApprox: "实时回放 · 近似效果（暂停后可用帧预览核对）",
     liveError: {

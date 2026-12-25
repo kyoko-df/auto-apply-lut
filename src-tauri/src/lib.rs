@@ -76,9 +76,12 @@ pub fn run() {
         .manage(commands::preview::PreviewState::default())
         .manage(commands::photo::PhotoPreviewState::default())
         .manage(commands::playback::PlaybackState::default())
-        .register_uri_scheme_protocol("lutlab-media", |context, request| {
-            let state = context.app_handle().state::<commands::playback::PlaybackState>();
-            commands::playback::serve_media(&state, &request)
+        .register_asynchronous_uri_scheme_protocol("lutlab-media", |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<commands::playback::PlaybackState>();
+                responder.respond(commands::playback::serve_media(&state, &request).await);
+            });
         })
         .manage(core::photo::processor::PhotoProcessor::default())
         .manage(lut_manager)
@@ -132,6 +135,7 @@ pub fn run() {
             commands::preview::generate_video_preview,
             commands::preview::cancel_video_preview,
             commands::playback::register_playback_media,
+            commands::playback::unregister_playback_media,
             commands::playback::generate_playback_lut,
             // LUT
             commands::lut_manager::validate_lut_file,

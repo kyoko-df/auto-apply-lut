@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useRef } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useRef } from "react";
 import type { ComparisonMode } from "./ImageComparison";
 
 export interface BakedLutTexture {
@@ -147,6 +147,7 @@ const PlaybackStage = forwardRef<
   HTMLVideoElement,
   {
     mediaUrl: string;
+    initialTime?: number;
     lut: BakedLutTexture | null;
     mode: ComparisonMode;
     split: number;
@@ -156,15 +157,15 @@ const PlaybackStage = forwardRef<
     onError?: (message: string) => void;
   }
 >(function PlaybackStage(
-  { mediaUrl, lut, mode, split, playing, onTimeUpdate, onEnded, onError },
+  { mediaUrl, initialTime = 0, lut, mode, split, playing, onTimeUpdate, onEnded, onError },
   videoRef
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const innerVideoRef = useRef<HTMLVideoElement>(null);
   const handlesRef = useRef<GlHandles | null>(null);
   const dirtyRef = useRef(true);
-  const propsRef = useRef({ lut, mode, split });
-  propsRef.current = { lut, split, mode };
+  const propsRef = useRef({ lut, mode, split, playing });
+  propsRef.current = { lut, split, mode, playing };
   const callbacksRef = useRef({ onTimeUpdate, onEnded, onError });
   callbacksRef.current = { onTimeUpdate, onEnded, onError };
 
@@ -196,7 +197,7 @@ const PlaybackStage = forwardRef<
   const draw = () => {
     const handles = handlesRef.current;
     const element = video();
-    if (!handles || !element || element.readyState < 2) return;
+    if (!handles || !element || !propsRef.current.playing || element.readyState < 2 || element.seeking) return;
     fit();
     const { gl, uniforms } = handles;
     gl.activeTexture(gl.TEXTURE0);
@@ -219,6 +220,7 @@ const PlaybackStage = forwardRef<
     gl.uniform1i(uniforms.u_hasLut, l ? 1 : 0);
     if (l) gl.uniform1f(uniforms.u_lutSize, l.size);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (canvasRef.current) canvasRef.current.style.visibility = "visible";
   };
 
   const markDirty = () => {
@@ -237,7 +239,7 @@ const PlaybackStage = forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     const element = video();
     if (!canvas || !element) return;
@@ -249,30 +251,27 @@ const PlaybackStage = forwardRef<
     handlesRef.current = handles;
     let rafId = 0;
     let vfcId = 0;
+    let lastTime = -1;
+    const useFrameCallback = typeof element.requestVideoFrameCallback === "function";
     const pump = () => {
-      if (dirtyRef.current) {
+      if (dirtyRef.current || (!useFrameCallback && element.currentTime !== lastTime)) {
+        lastTime = element.currentTime;
         dirtyRef.current = false;
         draw();
       }
       rafId = requestAnimationFrame(pump);
     };
-    const elementWithVfc = element as HTMLVideoElement & {
-      requestVideoFrameCallback?: (cb: () => void) => number;
-      cancelVideoFrameCallback?: (id: number) => void;
-    };
-    if (elementWithVfc.requestVideoFrameCallback) {
+    if (useFrameCallback) {
       const onFrame = () => {
         markDirty();
-        vfcId = elementWithVfc.requestVideoFrameCallback?.(onFrame) ?? 0;
+        vfcId = element.requestVideoFrameCallback(onFrame);
       };
-      vfcId = elementWithVfc.requestVideoFrameCallback(onFrame) ?? 0;
-      rafId = requestAnimationFrame(pump);
-    } else {
-      rafId = requestAnimationFrame(pump);
+      vfcId = element.requestVideoFrameCallback(onFrame);
     }
+    rafId = requestAnimationFrame(pump);
     return () => {
       cancelAnimationFrame(rafId);
-      if (vfcId) elementWithVfc.cancelVideoFrameCallback?.(vfcId);
+      if (useFrameCallback) element.cancelVideoFrameCallback?.(vfcId);
       handlesRef.current = null;
       // StrictMode remounts reuse this canvas and its context, so release only
       // the resources; losing the context would break the next initGl.
@@ -285,7 +284,7 @@ const PlaybackStage = forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaUrl]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const handles = handlesRef.current;
     if (!handles || !lut) {
       markDirty();
@@ -318,21 +317,30 @@ const PlaybackStage = forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lut, mediaUrl]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Keep the old canvas hidden until draw() presents the new grade.
+    if (!playing && canvasRef.current) canvasRef.current.style.visibility = "hidden";
     markDirty();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, split]);
+  }, [mode, split, playing]);
 
   useEffect(() => {
     const element = video();
-    if (!element) return;
-    if (playing && element.readyState >= 2) {
-      element.play().catch(() => callbacksRef.current.onError?.("play-failed"));
-    } else if (!playing) {
-      element.pause();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing]);
+    if (!element || !playing) return;
+    let stale = false;
+    const start = () => {
+      markDirty();
+      element.play().catch(() => {
+        if (!stale) callbacksRef.current.onError?.("play-failed");
+      });
+    };
+    if (element.readyState >= 2) start();
+    else element.addEventListener("loadeddata", start, { once: true });
+    return () => {
+      stale = true;
+      element.removeEventListener("loadeddata", start);
+      if (!element.paused) element.pause();
+    };
+  }, [playing, mediaUrl]);
 
   return (
     <div className="playback-stage">
@@ -347,15 +355,9 @@ const PlaybackStage = forwardRef<
         crossOrigin="anonymous"
         playsInline
         preload="auto"
-        onLoadedMetadata={() => markDirty()}
-        onLoadedData={() => {
+        onLoadedMetadata={({ currentTarget }) => {
+          if (initialTime > 0) currentTarget.currentTime = initialTime;
           markDirty();
-          draw();
-          if (playing) {
-            video()
-              ?.play()
-              .catch(() => callbacksRef.current.onError?.("play-failed"));
-          }
         }}
         onSeeked={() => {
           markDirty();

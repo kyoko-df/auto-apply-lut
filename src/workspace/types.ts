@@ -102,6 +102,7 @@ export interface PreviewFrame {
 }
 
 export interface PlaybackMedia {
+  token: string;
   url: string;
 }
 export interface PlaybackLut {

@@ -29,6 +29,7 @@ export function livePlaybackEligible(
   inputColorSpace: string
 ): boolean {
   if (!clip || !isDesktop || !LIVE_SPACES.has(inputColorSpace)) return false;
+  if (["smpte2084", "arib-std-b67"].includes(clip.info?.color_transfer ?? "")) return false;
   const extension = clip.name.split(".").pop()?.toLowerCase() ?? "";
   if (!LIVE_EXTENSIONS.has(extension)) return false;
   const codec = (clip.info?.codec ?? "").toLowerCase();
@@ -57,7 +58,7 @@ export default function FramePreview({
 }) {
   const { t } = useTranslation();
   const [clientId] = useState(() => `workspace-${crypto.randomUUID()}`);
-  const [playbackClientId] = useState(() => `playback-${crypto.randomUUID()}`);
+  const mediaPath = clip?.path;
   const [time, setTime] = useState(0);
   const [mode, setMode] = useState<"split" | "original" | "graded">("split");
   const [analysis, setAnalysis] = useState(false);
@@ -65,7 +66,13 @@ export default function FramePreview({
   const [split, setSplit] = useState(50);
   const [playing, setPlaying] = useState(false);
   const [mediaUrl, setMediaUrl] = useState<{ path: string; url: string } | null>(null);
-  const [bakedLut, setBakedLut] = useState<BakedLutTexture | null>(null);
+  const [bakedLut, setBakedLut] = useState<{ key: string; texture: BakedLutTexture } | null>(null);
+  const lutKey = clip?.lutPath || inputColorSpace !== "auto"
+    ? JSON.stringify([clip?.path, clip?.lutPath, clip?.intensity, inputColorSpace])
+    : null;
+  const activeLut = bakedLut?.key === lutKey ? bakedLut.texture : null;
+  const lutPending = lutKey !== null && !activeLut;
+  const endedRef = useRef(false);
   const [liveNote, setLiveNote] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const [received, setFrame] = useState<{ key: string; data: PreviewFrame } | null>(null);
@@ -85,6 +92,7 @@ export default function FramePreview({
   useEffect(() => {
     if (pathRef.current !== clip?.path) {
       pathRef.current = clip?.path;
+      endedRef.current = false;
       timeRef.current = 0;
       setTime(0);
       setFrame(null);
@@ -98,15 +106,21 @@ export default function FramePreview({
     if (playing && !liveEligible) setPlaying(false);
   }, [playing, liveEligible]);
 
-  // Allowlist registration gives the video element a streamable URL for the
-  // current clip; entries are re-registered when the path changes.
   useEffect(() => {
-    if (!playing || !clip) return;
-    if (mediaUrl?.path === clip.path) return;
+    if (!playing || !mediaPath || !liveEligible) {
+      setMediaUrl(null);
+      return;
+    }
     let stale = false;
-    invoke<PlaybackMedia>("register_playback_media", { path: clip.path })
+    let token: string | undefined;
+    const release = (token: string) => {
+      void invoke("unregister_playback_media", { token }).catch(() => {});
+    };
+    invoke<PlaybackMedia>("register_playback_media", { path: mediaPath })
       .then((media) => {
-        if (!stale) setMediaUrl(media.url ? { path: clip.path, url: media.url } : null);
+        if (stale) return release(media.token);
+        token = media.token;
+        setMediaUrl({ path: mediaPath, url: media.url });
       })
       .catch((e) => {
         if (!stale) {
@@ -116,26 +130,26 @@ export default function FramePreview({
       });
     return () => {
       stale = true;
+      if (token) release(token);
     };
-  }, [playing, clip, clip?.path, mediaUrl?.path]);
+  }, [playing, mediaPath, liveEligible]);
 
   // The playback LUT reuses the shared FFmpeg chain: baking inputs are LUT
   // file, strength and batch input space — all cheap to rebake on change.
   useEffect(() => {
-    if (!playing || !clip) return;
-    if (!clip.lutPath && inputColorSpace === "auto") {
-      setBakedLut(null);
-      return;
-    }
+    if (!playing || !clip || !lutKey || !liveEligible) return;
     let stale = false;
+    let clientId: string | undefined;
     const timer = window.setTimeout(async () => {
+      // A delayed cancellation must never target a newer bake.
+      clientId = `playback-${crypto.randomUUID()}`;
       try {
         const result = await invoke<PlaybackLut>("generate_playback_lut", {
           request: {
             lut_path: clip.lutPath,
             intensity: clip.intensity / 100,
             input_color_space: inputColorSpace,
-            client_id: playbackClientId,
+            client_id: clientId,
           },
         });
         if (stale) return;
@@ -144,19 +158,22 @@ export default function FramePreview({
         for (let i = 0; i < packed.length; i++) {
           packed[i] = binary.charCodeAt(i * 2) | (binary.charCodeAt(i * 2 + 1) << 8);
         }
-        setBakedLut({ size: result.size, data: packed });
+        setBakedLut({ key: lutKey, texture: { size: result.size, data: packed } });
       } catch (e) {
         if (!stale) {
           setPlaying(false);
           setLiveNote(errorText(e));
         }
+      } finally {
+        clientId = undefined;
       }
     }, 150);
     return () => {
       stale = true;
       window.clearTimeout(timer);
+      if (clientId) void invoke("cancel_video_preview", { clientId }).catch(() => {});
     };
-  }, [playing, clip?.lutPath, clip?.intensity, inputColorSpace, playbackClientId]);
+  }, [playing, lutKey, clip?.lutPath, clip?.intensity, inputColorSpace, liveEligible]);
 
   useEffect(() => {
     if (!clip || !isDesktop || playing) {
@@ -216,25 +233,27 @@ export default function FramePreview({
     },
     [isDesktop, clientId]
   );
-  const seek = (value: number) => {
+  const updateTime = (value: number) => {
     const next = Math.min(maxTime, Math.max(0, value));
     timeRef.current = next;
     setTime(next);
-    if (playing && videoRef.current) videoRef.current.currentTime = next;
+  };
+  const seek = (value: number) => {
+    endedRef.current = false;
+    updateTime(value);
+    if (playing && videoRef.current) videoRef.current.currentTime = timeRef.current;
   };
 
   const togglePlay = () => {
     if (!clip) return;
     if (playing) {
       const element = videoRef.current;
-      if (element) {
-        element.pause();
-        timeRef.current = element.currentTime;
-        setTime(element.currentTime);
-      }
+      if (element && element.readyState >= 1) updateTime(element.currentTime);
       setPlaying(false);
       return;
     }
+    if (endedRef.current) seek(0);
+    setBakedLut(null);
     setLiveNote("");
     setFrame(null);
     setError("");
@@ -303,32 +322,35 @@ export default function FramePreview({
         ) : (
           <>
             {playing ? (
-              mediaUrl?.path === clip.path ? (
-                <PlaybackStage
-                  ref={videoRef}
-                  mediaUrl={mediaUrl.url}
-                  lut={bakedLut}
-                  mode={mode}
-                  split={split}
-                  playing={playing}
-                  onTimeUpdate={(seconds) => {
-                    timeRef.current = seconds;
-                    setTime(seconds);
-                  }}
-                  onEnded={() => {
-                    setPlaying(false);
-                  }}
-                  onError={(reason) => {
-                    setPlaying(false);
-                    setLiveNote(t(`previewVideo.liveError.${reason}`));
-                  }}
-                />
-              ) : (
-                <div className="preview-message">
-                  <LoaderCircle className="spin" size={24} />
-                  <p>{t("previewVideo.loading")}</p>
-                </div>
-              )
+              <>
+                {mediaUrl?.path === clip.path && liveEligible && (
+                  <PlaybackStage
+                    ref={videoRef}
+                    mediaUrl={mediaUrl.url}
+                    initialTime={time}
+                    lut={activeLut}
+                    mode={mode}
+                    split={split}
+                    playing={!lutPending}
+                    onTimeUpdate={updateTime}
+                    onEnded={() => {
+                      endedRef.current = true;
+                      updateTime(maxTime);
+                      setPlaying(false);
+                    }}
+                    onError={(reason) => {
+                      setPlaying(false);
+                      setLiveNote(t(`previewVideo.liveError.${reason}`));
+                    }}
+                  />
+                )}
+                {(mediaUrl?.path !== clip.path || lutPending) && (
+                  <div className="preview-message">
+                    <LoaderCircle className="spin" size={24} />
+                    <p>{t("previewVideo.loading")}</p>
+                  </div>
+                )}
+              </>
             ) : frame && !error ? (
               <ImageComparison
                 mask={analysis && mask ? frame.scopes?.mask : null}
@@ -461,7 +483,16 @@ export default function FramePreview({
         </span>
       </div>
     </section>
-    {clip && isDesktop && <FrameScopes enabled={analysis} onEnable={setAnalysis} mask={mask} onMask={setMask} data={!error ? frame?.scopes : null} />}
+    {clip && isDesktop && (
+      <FrameScopes
+        disabledReason={playing ? t("previewVideo.pauseForScopes") : undefined}
+        enabled={analysis && !playing}
+        onEnable={setAnalysis}
+        mask={mask}
+        onMask={setMask}
+        data={!error ? frame?.scopes : null}
+      />
+    )}
     </>
   );
 }

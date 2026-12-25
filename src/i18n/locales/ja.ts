@@ -475,8 +475,9 @@ export default {
     ariaPlay: "リアルタイム再生",
     ariaPause: "再生を一時停止",
     liveBadge: "ライブ再生 ·",
+    pauseForScopes: "一時停止するとヒストグラムと白飛びを確認できます",
     liveUnsupported:
-      "ライブ再生は auto/Rec.709 入力の MP4/MOV クリップのみ対応",
+      "ライブ再生は自動または Rec.709 入力の SDR 動画（MP4/MOV/M4V）のみ対応",
     hintLive: "再生中はタイムラインをドラッグしてシーク。一時停止で正確なフレームプレビューに戻ります",
     liveApprox: "ライブ再生 · 近似表示（一時停止で正確なフレームを確認）",
     liveError: {

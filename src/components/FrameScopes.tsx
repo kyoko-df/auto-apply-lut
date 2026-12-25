@@ -3,6 +3,7 @@ import type { PreviewScopes } from "../workspace/types";
 
 interface FrameScopesProps {
   enabled: boolean;
+  disabledReason?: string;
   onEnable: (value: boolean) => void;
   mask: boolean;
   onMask: (value: boolean) => void;
@@ -12,14 +13,15 @@ interface FrameScopesProps {
 const colors = ["#ff7474", "#72dd96", "#77abff"];
 const channels = ["R", "G", "B"];
 
-export default function FrameScopes({ enabled, onEnable, mask, onMask, data }: FrameScopesProps) {
+export default function FrameScopes({ enabled, onEnable, mask, onMask, data, disabledReason }: FrameScopesProps) {
   const { t } = useTranslation();
   const peak = data ? Math.max(1, ...data.channels.flat()) : 1;
   return (
     <aside className="frame-scopes">
-      <button type="button" className="text-button" aria-expanded={enabled} onClick={() => onEnable(!enabled)}>
+      <button type="button" className="text-button" disabled={!!disabledReason} aria-expanded={enabled} onClick={() => onEnable(!enabled)}>
         {t("scopes.title")}
       </button>
+      {disabledReason && <span>{disabledReason}</span>}
       {enabled && data && <>
         <svg viewBox="0 0 256 64" preserveAspectRatio="none" role="img" aria-label={t("scopes.chart")}>
           {data.channels.map((bins, channel) => (

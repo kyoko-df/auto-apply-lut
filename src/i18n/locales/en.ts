@@ -477,8 +477,9 @@ export default {
     ariaPlay: "Play real-time preview",
     ariaPause: "Pause playback",
     liveBadge: "Live playback ·",
+    pauseForScopes: "Pause to view the histogram and highlight overlay",
     liveUnsupported:
-      "Live playback needs an MP4/MOV clip in auto or Rec.709 input",
+      "Live playback requires an SDR MP4/MOV/M4V clip with auto or Rec.709 input",
     hintLive: "Scrub while playing; pause to return to the exact frame preview",
     liveApprox: "Live playback · approximate (pause for the exact frame)",
     liveError: {

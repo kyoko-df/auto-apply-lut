@@ -169,10 +169,59 @@ describe("live playback", () => {
     ).toBe(false);
   });
 
+  it.each(["smpte2084", "arib-std-b67"])("rejects known HDR transfer %s even with SDR input selected", (color_transfer) => {
+    const hdr = { ...clip, info: { ...clip.info!, color_transfer, codec: "hevc" } } as VideoClip;
+    expect(livePlaybackEligible(hdr, true, "auto")).toBe(false);
+    expect(livePlaybackEligible(hdr, true, "rec709")).toBe(false);
+  });
+
+  it("revokes a late registration when switching clips before playback starts", async () => {
+    let finish!: (value: { token: string; url: string }) => void;
+    invoke.mockImplementation((cmd: string) => cmd === "register_playback_media"
+      ? new Promise((resolve) => { finish = resolve; })
+      : Promise.resolve(result));
+    const { rerender } = render(<FramePreview clip={clip} isDesktop onImport={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "播放实时回放" }));
+    rerender(<FramePreview clip={{ ...clip, path: "/b.mp4", name: "b.mp4" }} isDesktop onImport={() => {}} />);
+    await act(async () => finish({ token: "old", url: "lutlab-media://localhost/old" }));
+    expect(invoke).toHaveBeenCalledWith("unregister_playback_media", { token: "old" });
+    expect(screen.getByRole("button", { name: "播放实时回放" })).toBeEnabled();
+  });
+
+  it("cancels only the outstanding bake on pause and unmount and restores analysis", async () => {
+    invoke.mockImplementation((cmd: string) => cmd === "generate_video_preview"
+      ? Promise.resolve(result)
+      : cmd === "register_playback_media" || cmd === "generate_playback_lut"
+        ? new Promise(() => {})
+        : Promise.resolve());
+    const { unmount } = render(<FramePreview clip={clip} isDesktop onImport={() => {}} />);
+    const analysis = screen.getByRole("button", { name: "调色后 RGB 直方图" });
+    fireEvent.click(analysis);
+    const start = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "播放实时回放" }));
+      await settle();
+      const bakes = invoke.mock.calls.filter(([name]) => name === "generate_playback_lut");
+      return bakes[bakes.length - 1][1].request.client_id;
+    };
+    const first = await start();
+    expect(analysis).toBeDisabled();
+    expect(screen.getByText("暂停后可查看直方图和高光遮罩")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "暂停回放" }));
+    expect(invoke).toHaveBeenCalledWith("cancel_video_preview", { clientId: first });
+    expect(analysis).toBeEnabled();
+    expect(analysis).toHaveAttribute("aria-expanded", "true");
+    await settle();
+    expect(invoke).toHaveBeenCalledWith("generate_video_preview", { request: expect.objectContaining({ scopes: true }) });
+    const second = await start();
+    expect(second).not.toBe(first);
+    unmount();
+    expect(invoke).toHaveBeenCalledWith("cancel_video_preview", { clientId: second });
+  });
+
   it("registers the clip and returns to frame preview when WebGL2 is missing", async () => {
     invoke.mockImplementation((cmd: string) =>
       cmd === "register_playback_media"
-        ? Promise.resolve({ url: "lutlab-media://localhost/token" })
+        ? Promise.resolve({ token: "token", url: "lutlab-media://localhost/token" })
         : Promise.resolve(result)
     );
     const { container } = render(
@@ -185,6 +234,7 @@ describe("live playback", () => {
     expect(invoke).toHaveBeenCalledWith("register_playback_media", {
       path: "/a.mp4",
     });
+    expect(invoke).toHaveBeenCalledWith("unregister_playback_media", { token: "token" });
     // jsdom has no WebGL2; the stage reports the failure and the app notes it.
     const note = container.querySelector(".preview-live-note");
     expect(note?.textContent).toBeTruthy();
