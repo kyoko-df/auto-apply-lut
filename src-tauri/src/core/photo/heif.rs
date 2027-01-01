@@ -1,6 +1,7 @@
 //! Read primary-item color properties before FFmpeg can supply defaults.
 //! Parsing is bounded to the HEIF meta box; compressed image payloads are skipped.
 use super::metadata::{MAX_ICC_BYTES, MAX_METADATA_BYTES};
+use crate::types::ui_err;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -20,22 +21,23 @@ fn boxes(data: &[u8]) -> Result<Vec<(&[u8], &[u8])>, String> {
     let mut offset = 0usize;
     while offset < data.len() {
         if result.len() >= 65536 || data.len() - offset < 8 {
-            return Err("HEIF 元数据结构无效".into());
+            return Err(ui_err("photo.heif_structure_invalid", "HEIF 元数据结构无效"));
         }
         let mut header = 8;
         let mut length = u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap()) as u64;
         if length == 1 {
             if data.len() - offset < 16 {
-                return Err("HEIF 扩展长度无效".into());
+                return Err(ui_err("photo.heif_structure_invalid", "HEIF 扩展长度无效"));
             }
             length = u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap());
             header = 16;
         } else if length == 0 {
             length = (data.len() - offset) as u64;
         }
-        let length = usize::try_from(length).map_err(|_| "HEIF 长度溢出")?;
+        let length = usize::try_from(length)
+            .map_err(|_| ui_err("photo.heif_structure_invalid", "HEIF 长度溢出"))?;
         if length < header || length > data.len() - offset {
-            return Err("HEIF 元数据长度无效".into());
+            return Err(ui_err("photo.heif_structure_invalid", "HEIF 元数据长度无效"));
         }
         result.push((
             &data[offset + 4..offset + 8],
@@ -49,7 +51,7 @@ fn number(data: &[u8], cursor: &mut usize, bytes: usize) -> Result<u32, String> 
     let end = cursor
         .checked_add(bytes)
         .filter(|v| *v <= data.len())
-        .ok_or("HEIF 属性关联无效")?;
+        .ok_or_else(|| ui_err("photo.heif_structure_invalid", "HEIF 属性关联无效"))?;
     let value = data[*cursor..end]
         .iter()
         .fold(0, |n, b| (n << 8) | u32::from(*b));
@@ -58,16 +60,16 @@ fn number(data: &[u8], cursor: &mut usize, bytes: usize) -> Result<u32, String> 
 }
 fn parse(meta: &[u8]) -> Result<Color, String> {
     if meta.len() < 4 {
-        return Err("HEIF meta 无效".into());
+        return Err(ui_err("photo.heif_structure_invalid", "HEIF meta 无效"));
     }
     let children = boxes(&meta[4..])?;
     let pitm = children
         .iter()
         .find(|(kind, _)| *kind == b"pitm")
-        .ok_or("HEIF 缺少主图像标识")?
+        .ok_or_else(|| ui_err("photo.heif_structure_invalid", "HEIF 缺少主图像标识"))?
         .1;
     if pitm.len() < 4 || pitm[0] > 1 {
-        return Err("HEIF 主图像标识无效".into());
+        return Err(ui_err("photo.heif_structure_invalid", "HEIF 主图像标识无效"));
     }
     let mut cursor = 4;
     let primary = number(pitm, &mut cursor, if pitm[0] == 0 { 2 } else { 4 })?;
@@ -80,7 +82,7 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
         .map(|v| v.1)
     {
         if iref.len() < 4 || iref[0] > 1 {
-            return Err("HEIF 图像引用版本无效".into());
+            return Err(ui_err("photo.heif_structure_invalid", "HEIF 图像引用版本无效"));
         }
         for (kind, value) in boxes(&iref[4..])? {
             if kind != b"auxl" {
@@ -92,9 +94,10 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
             let count = number(value, &mut cursor, 2)?;
             for _ in 0..count {
                 if number(value, &mut cursor, bytes)? == primary {
-                    return Err(
-                        "首版 HEIF 不支持透明或辅助主图像；请先转换为不透明 SDR RGB 照片".into(),
-                    );
+                    return Err(ui_err(
+                        "photo.heif_alpha_unsupported",
+                        "首版 HEIF 不支持透明或辅助主图像；请先转换为不透明 SDR RGB 照片",
+                    ));
                 }
             }
         }
@@ -106,7 +109,7 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
         .map(|v| v.1)
     {
         if iref.len() < 4 || iref[0] > 1 {
-            return Err("HEIF 图像引用版本无效".into());
+            return Err(ui_err("photo.heif_structure_invalid", "HEIF 图像引用版本无效"));
         }
         let mut graph = std::collections::HashMap::<u32, Vec<u32>>::new();
         for (kind, value) in boxes(&iref[4..])? {
@@ -131,7 +134,7 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
                     queue.push(*to);
                 }
                 if ids.len() > 513 {
-                    return Err("HEIF 主图像引用过多".into());
+                    return Err(ui_err("photo.heif_too_many_refs", "HEIF 主图像引用过多"));
                 }
             }
         }
@@ -156,13 +159,13 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
     let mut seen = std::collections::HashSet::new();
     for (_, ipma) in properties.iter().filter(|(kind, _)| *kind == b"ipma") {
         if ipma.len() < 8 || ipma[0] > 1 {
-            return Err("HEIF 属性关联版本无效".into());
+            return Err(ui_err("photo.heif_structure_invalid", "HEIF 属性关联版本无效"));
         }
         let wide = ipma[3] & 1 != 0;
         let mut cursor = 4;
         let entries = number(ipma, &mut cursor, 4)?;
         if entries > 65536 {
-            return Err("HEIF 属性关联过多".into());
+            return Err(ui_err("photo.heif_too_many_props", "HEIF 属性关联过多"));
         }
         for _ in 0..entries {
             let id = number(ipma, &mut cursor, if ipma[0] == 0 { 2 } else { 4 })?;
@@ -175,17 +178,17 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
                 }
                 let (kind, value) = properties_table
                     .get(index as usize - 1)
-                    .ok_or("HEIF 主图像属性索引无效")?;
+                    .ok_or_else(|| ui_err("photo.heif_structure_invalid", "HEIF 主图像属性索引无效"))?;
                 if *kind != b"colr" || !seen.insert(index) {
                     continue;
                 }
                 if value.len() < 4 {
-                    return Err("HEIF 色彩属性无效".into());
+                    return Err(ui_err("photo.heif_structure_invalid", "HEIF 色彩属性无效"));
                 }
                 match &value[..4] {
                     b"nclx" => {
                         if value.len() != 11 {
-                            return Err("HEIF nclx 声明无效".into());
+                            return Err(ui_err("photo.heif_structure_invalid", "HEIF nclx 声明无效"));
                         }
                         let primaries = u16::from_be_bytes(value[4..6].try_into().unwrap());
                         let transfer = u16::from_be_bytes(value[6..8].try_into().unwrap());
@@ -202,14 +205,17 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
                                 transfer,
                             };
                             if matches!(color, Color::Nclx { .. }) && color != next {
-                                return Err("HEIF 主图像网格瓦片的色彩声明不一致".into());
+                                return Err(ui_err(
+                                    "photo.heif_tile_color_mismatch",
+                                    "HEIF 主图像网格瓦片的色彩声明不一致",
+                                ));
                             }
                             color = next;
                         }
                     }
                     b"prof" | b"rICC" => {
                         if value.len() - 4 > MAX_ICC_BYTES {
-                            return Err("ICC 配置超过 4 MiB".into());
+                            return Err(ui_err("photo.icc_too_large", "ICC 配置超过 4 MiB"));
                         }
                         color = if lcms2::Profile::new_icc_context(
                             lcms2::ThreadContext::new(),
@@ -224,13 +230,17 @@ fn parse(meta: &[u8]) -> Result<Color, String> {
                             .map_err(|e| e.to_string())?;
                             if matches!(profile.read_tag(lcms2::TagSignature::CicpTag), lcms2::Tag::VideoSignal(signal) if matches!(signal.TransferCharacteristics, 16 | 18))
                             {
-                                return Err(
-                                    "HLG/PQ HDR ICC 照片尚不支持；请先明确转换为 SDR sRGB".into()
-                                );
+                                return Err(ui_err(
+                                    "photo.heif_hdr_icc_unsupported",
+                                    "HLG/PQ HDR ICC 照片尚不支持；请先明确转换为 SDR sRGB",
+                                ));
                             }
                             if let Color::Profile(previous) = &color {
                                 if previous.as_slice() != &value[4..] {
-                                    return Err("HEIF 主图像瓦片 ICC 不一致".into());
+                                    return Err(ui_err(
+                                        "photo.heif_tile_icc_mismatch",
+                                        "HEIF 主图像瓦片 ICC 不一致",
+                                    ));
                                 }
                             }
                             if matches!(color, Color::Invalid) {
@@ -255,7 +265,7 @@ fn read_meta(path: &Path) -> Result<Vec<u8>, String> {
     let mut offset = 0u64;
     while offset < total {
         if total - offset < 8 {
-            return Err("HEIF 文件结构无效".into());
+            return Err(ui_err("photo.heif_structure_invalid", "HEIF 文件结构无效"));
         }
         let mut header = [0u8; 8];
         file.read_exact(&mut header).map_err(|e| e.to_string())?;
@@ -270,11 +280,11 @@ fn read_meta(path: &Path) -> Result<Vec<u8>, String> {
             length = total - offset;
         }
         if length < head || length > total - offset {
-            return Err("HEIF 文件长度无效".into());
+            return Err(ui_err("photo.heif_structure_invalid", "HEIF 文件长度无效"));
         }
         if &header[4..] == b"meta" {
             if length - head > MAX_METADATA_BYTES as u64 {
-                return Err("HEIF meta 超过 16 MiB".into());
+                return Err(ui_err("photo.heif_meta_too_large", "HEIF meta 超过 16 MiB"));
             }
             let mut data = vec![0; (length - head) as usize];
             file.read_exact(&mut data).map_err(|e| e.to_string())?;
@@ -284,7 +294,7 @@ fn read_meta(path: &Path) -> Result<Vec<u8>, String> {
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| e.to_string())?;
     }
-    Err("HEIF 缺少主图像元数据".into())
+    Err(ui_err("photo.heif_missing_meta", "HEIF 缺少主图像元数据"))
 }
 
 #[cfg(test)]

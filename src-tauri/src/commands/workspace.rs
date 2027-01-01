@@ -81,7 +81,7 @@ fn load_snapshot(path: &Path) -> Result<Option<Value>, String> {
             let reason = result
                 .err()
                 .map(|error| error.to_string())
-                .unwrap_or_else(|| "工作区根数据必须是对象".into());
+                .unwrap_or_else(|| ui_err("ws.not_object", "工作区根数据必须是对象"));
             let backup =
                 path.with_file_name(format!("workspace.invalid-{}.json", uuid::Uuid::new_v4()));
             // A durable no-clobber backup must exist before the malformed source

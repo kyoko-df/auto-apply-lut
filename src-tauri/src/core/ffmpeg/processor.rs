@@ -266,7 +266,7 @@ impl VideoProcessor {
             task_id: task_id.clone(),
             progress: 0.0,
             stage: ProcessingStage::Starting,
-            message: "正在准备导出".to_string(),
+            message: crate::types::ui_err("progress.preparing", "正在准备导出"),
             elapsed: start_time.elapsed(),
             encoder: None,
             speed: None,
@@ -320,9 +320,9 @@ impl VideoProcessor {
                 ProcessingStage::Failed
             },
             message: if success {
-                "导出完成".to_string()
+                crate::types::ui_err("progress.completed", "导出完成")
             } else if cancelled {
-                "导出已取消".to_string()
+                crate::types::ui_err("progress.cancelled", "导出已取消")
             } else {
                 error.clone().unwrap_or_default()
             },
@@ -473,9 +473,17 @@ impl VideoProcessor {
                 progress: 0.0,
                 stage: ProcessingStage::Processing,
                 message: if attempt == 0 {
-                    format!("正在导出 · {}", codec)
+                    crate::types::ui_err_p(
+                        "progress.exporting",
+                        serde_json::json!({ "codec": codec }),
+                        format!("正在导出 · {}", codec),
+                    )
                 } else {
-                    format!("硬件编码回退，使用 {} 重试", codec)
+                    crate::types::ui_err_p(
+                        "progress.hw_fallback",
+                        serde_json::json!({ "codec": codec }),
+                        format!("硬件编码回退，使用 {} 重试", codec),
+                    )
                 },
                 elapsed: start_time.elapsed(),
                 encoder: Some(codec.clone()),
@@ -679,7 +687,11 @@ impl VideoProcessor {
                                 self.send_progress(ProcessingProgress {
                                     task_id: task_id.to_string(), progress: progress_value,
                                     stage: ProcessingStage::Processing,
-                                    message: format!("正在导出 · {}", settings.video_codec),
+                                    message: crate::types::ui_err_p(
+                                        "progress.exporting",
+                                        serde_json::json!({ "codec": &settings.video_codec }),
+                                        format!("正在导出 · {}", settings.video_codec),
+                                    ),
                                     elapsed: start_time.elapsed(), encoder: Some(settings.video_codec.clone()), speed, eta_seconds: eta,
                                 }).await;
                             }
@@ -692,11 +704,15 @@ impl VideoProcessor {
         if !status.success() {
             let log = tokio::fs::read(&log_path).await.unwrap_or_default();
             let tail = String::from_utf8_lossy(&log[log.len().saturating_sub(3000)..]);
-            return Err(AppError::FFmpeg(format!(
-                "{} 编码失败（{}）：{}",
-                settings.video_codec,
-                status,
-                tail.trim()
+            let trimmed = tail.trim();
+            return Err(AppError::FFmpeg(crate::types::ui_err_p(
+                "ffmpeg.encode_failed",
+                serde_json::json!({
+                    "codec": &settings.video_codec,
+                    "status": status.to_string(),
+                    "error": trimmed,
+                }),
+                format!("{} 编码失败（{}）：{}", settings.video_codec, status, trimmed),
             )));
         }
         Ok(())

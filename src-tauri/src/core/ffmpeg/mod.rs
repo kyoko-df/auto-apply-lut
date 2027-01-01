@@ -77,7 +77,10 @@ fn discover_ffmpeg_pair_uncached() -> AppResult<(PathBuf, PathBuf)> {
     }
 
     find_tool_pair(&system_tool_directories(), platform).ok_or_else(|| {
-        AppError::FFmpeg("未找到可用的 FFmpeg / FFprobe。请使用包含媒体引擎的完整应用包，或在设置中指定 FFmpeg 路径。".into())
+        AppError::FFmpeg(crate::types::ui_err(
+            "ffmpeg.not_found",
+            "未找到可用的 FFmpeg / FFprobe。请使用包含媒体引擎的完整应用包，或在设置中指定 FFmpeg 路径。",
+        ))
     })
 }
 

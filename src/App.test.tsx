@@ -193,7 +193,7 @@ describe("workspace integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "LUT3" }));
     expect(screen.getByRole("button", { name: "取消收藏 LUT Film" })).toHaveAttribute("aria-pressed", "true");
     expect(invoke).not.toHaveBeenCalledWith("remove_lut_from_library", expect.anything());
-  }, 10_000);
+  });
 
   it("reports favorite and category write errors without claiming they were saved", async () => {
     const original = invoke.getMockImplementation()!;

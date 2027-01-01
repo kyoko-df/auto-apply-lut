@@ -1,5 +1,10 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import i18n from "../i18n";
+import en from "../i18n/locales/en";
+import ja from "../i18n/locales/ja";
+import zh from "../i18n/locales/zh";
 import {
   errorMessage,
   errorText,
@@ -8,6 +13,47 @@ import {
 } from "./model";
 import { clipErrorText } from "./snapshot";
 import type { PhotoInfo } from "./types";
+
+function flattenKeys(
+  value: Record<string, unknown>,
+  prefix = "",
+  out: string[] = []
+): string[] {
+  for (const [key, entry] of Object.entries(value)) {
+    const full = prefix ? `${prefix}.${key}` : key;
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      flattenKeys(entry as Record<string, unknown>, full, out);
+    } else {
+      out.push(full);
+    }
+  }
+  return out.sort();
+}
+
+function collectRustUiErrorCodes(directory: string): string[] {
+  const codes = new Set<string>();
+  const pattern = /\bui_err(?:_p)?\(\s*"([a-zA-Z0-9_.]+)"/g;
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (
+        entry.name.endsWith(".rs") &&
+        !entry.name.endsWith("_tests.rs") &&
+        entry.name !== "tests.rs"
+      ) {
+        const source = readFileSync(full, "utf8");
+        const prod = source.split("#[cfg(test)]")[0];
+        for (const match of prod.matchAll(pattern)) {
+          codes.add(match[1]);
+        }
+      }
+    }
+  };
+  walk(directory);
+  return [...codes].sort();
+}
 
 afterEach(async () => {
   await i18n.changeLanguage("zh");
@@ -103,4 +149,52 @@ it("translates persisted structured failures at display time", async () => {
   expect(clipErrorText(encoded)).toBe(
     "写真にカラープロファイルがありません。入力色空間を明示的に指定してください。"
   );
+});
+
+it("keeps zh, en, and ja locale keys in exact parity and covers every backend ui_err code", () => {
+  const zhKeys = flattenKeys(zh);
+  const enKeys = flattenKeys(en);
+  const jaKeys = flattenKeys(ja);
+  expect(enKeys).toEqual(zhKeys);
+  expect(jaKeys).toEqual(zhKeys);
+
+  const errorKeys = new Set(flattenKeys(en.errors));
+  const rustCodes = collectRustUiErrorCodes(
+    path.resolve(process.cwd(), "src-tauri/src")
+  );
+  expect(rustCodes.length).toBeGreaterThan(100);
+  const missing = rustCodes.filter((code) => !errorKeys.has(code));
+  expect(missing).toEqual([]);
+});
+
+it("translates nested config save failures, playback errors, and export progress in en and ja", async () => {
+  const inner = `\u001fconfig.read_failed\u001f${JSON.stringify({
+    path: "/etc/config.json",
+    error: "permission denied",
+  })}\u001f无法读取配置文件`;
+  const blocked = `\u001fconfig.save_blocked\u001f${JSON.stringify({
+    reason: inner,
+  })}\u001f已阻止保存`;
+  const progress = `\u001fprogress.hw_fallback\u001f${JSON.stringify({
+    codec: "libx264",
+  })}\u001f硬件编码回退，使用 libx264 重试`;
+  const playback =
+    "\u001fplayback.unsupported_space\u001f\u001f实时回放仅支持自动识别或 Rec.709 输入";
+
+  await i18n.changeLanguage("en");
+  const blockedEn = errorMessage(blocked);
+  expect(blockedEn).toContain("Could not read the settings file");
+  expect(blockedEn).toContain("/etc/config.json");
+  expect(blockedEn).not.toContain("\u001f");
+  expect(processingMessage(progress)).toBe(
+    "Hardware encoding fell back; retrying with libx264"
+  );
+  expect(errorMessage(playback)).toContain("Real-time playback supports only");
+
+  await i18n.changeLanguage("ja");
+  const blockedJa = errorMessage(blocked);
+  expect(blockedJa).toContain("設定ファイルを読み取れません");
+  expect(blockedJa).not.toContain("\u001f");
+  expect(processingMessage(progress)).toContain("libx264");
+  expect(errorMessage(playback)).toContain("リアルタイム再生");
 });

@@ -651,7 +651,21 @@ export default {
         "The photo LUT changed or is unconfirmed; re-confirm sRGB usage",
       photo_needs_space: "{{path}}: specify the input photo's color space",
     },
+    config: {
+      corrupt_no_backup:
+        "Settings file is corrupt and could not be backed up; the original file is kept: {{path}} ({{error}})",
+      mkdir_failed: "Could not create the settings directory: {{error}}",
+      read_failed:
+        "Could not read the settings file; using defaults while keeping the original file: {{path}} ({{error}})",
+      replace_failed: "Could not replace the settings file: {{error}}",
+      save_blocked:
+        "{{reason}}; fix permissions for the settings directory and restart the app",
+      serialize_failed: "Could not serialize settings: {{error}}",
+      temp_failed: "Could not create temporary settings file: {{error}}",
+      write_failed: "Could not write the settings file: {{error}}",
+    },
     encoding: {
+      bad_10bit_codec: "10-bit output requires HEVC or ProRes",
       bad_audio_codec: "Unsupported audio encoder",
       bad_bit_depth: "Output bit depth supports only 8 or 10 bit",
       bad_bitrate: "Bitrate must be positive, for example 12M or 8000k",
@@ -664,13 +678,19 @@ export default {
       bad_webm: "WebM requires VP9 video and Opus audio",
     },
     ffmpeg: {
+      encode_failed: "{{codec}} encoding failed ({{status}}): {{error}}",
       invalid_tool: "The selected program is not a valid {{name}}: {{path}}",
       no_stderr: "Could not read FFmpeg output",
+      not_found:
+        "No usable FFmpeg / FFprobe pair was found. Use the Full app bundle with embedded engines, or configure the FFmpeg path in Settings.",
       probe_exec: "Could not run {{name}} {{path}}: {{error}}",
       probe_failed: "{{name}} version check failed: {{stderr}}",
       probe_timeout: "{{name}} check timed out; check the executable: {{path}}",
       spawn_failed:
         "Could not start FFmpeg; check the path in Settings: {{error}}",
+      video_probe_exec: "Could not run FFprobe {{path}}: {{error}}",
+      video_probe_timeout:
+        "Timed out reading video metadata; check the video file or FFprobe path",
     },
     fs: {
       not_a_file: "Please select a file: {{path}}",
@@ -686,8 +706,18 @@ export default {
         "The log file exceeds 2 MB; view it directly in the log directory",
     },
     lut: {
+      bad_1d_channels:
+        "1D LUT channel lengths do not match or have too few entries",
+      bad_1d_values: "1D LUT contains invalid values or an invalid domain",
       missing: "File does not exist",
+      missing_1d_channels: "1D LUT is missing channel data",
+      mixed_cube:
+        "CUBE files containing both 1D and 3D tables are not supported; split the LUT first",
+      read_cube_failed: "Could not read CUBE file: {{error}}",
+      read_failed: "Could not read LUT {{path}}: {{error}}",
       too_large: "LUT must not exceed 64 MiB",
+      unknown_dimension: "Could not identify the LUT dimension",
+      unsupported_format: "Unsupported LUT format",
     },
     output: {
       bad_dir: "Invalid output directory: {{error}}",
@@ -696,28 +726,160 @@ export default {
         "Too many same-named outputs; change the export directory or file name",
     },
     photo: {
-      bad_raw_settings: "RAW settings require ARW input and exposure between −2 and +3 EV",
-      raw_profile: "ARW is developed from sensor RAW; an RGB input profile cannot be assigned",
-      input_profile_unknown:
-        "The photo has no color profile; explicitly assign its input color space.",
-      input_profile_invalid:
-        "The photo ICC is invalid; explicitly assign its input color space.",
-
+      alpha_needs_matte:
+        "Choose a compositing background before exporting transparent photos as JPEG or TIFF",
+      apng_unsupported: "Animated APNG photos are not supported",
+      bad_bit_depth: "Photo bit depth must be 8 or 16",
+      bad_integer_depth: "Photo must be an 8-bit or 16-bit integer image",
+      bad_intensity: "Photo LUT strength must be between 0 and 1",
+      bad_jpeg_quality: "JPEG quality must be between 1 and 100",
+      bad_orientation: "Invalid photo orientation",
+      bad_output_dir: "Invalid photo output directory",
+      bad_pixel_length: "Photo pixel buffer length does not match dimensions",
+      bad_raw_settings:
+        "RAW settings require ARW input and exposure between −2 and +3 EV",
       bad_request: "Invalid photo preview request",
       bad_size: "Photo preview size must be 160–1920",
+      bigtiff_unsupported: "BigTIFF photos are not supported",
       cache_stale: "Photo cache changed; try again",
+      cancelled: "Photo processing cancelled",
+      cmyk_unsupported: "CMYK photos are not supported",
       compare_too_large:
         "Photo comparison exceeds 16 MiB; use a smaller region",
+      decode_failed: "Could not decode photo: {{error}}",
+      dimensions_overflow: "Photo dimensions overflowed",
       display_too_large:
         "Photo display exceeds the size limit; use a smaller region",
+      exif_encode_failed: "Could not safely encode photo EXIF metadata",
+      exif_too_large: "Photo EXIF metadata exceeds 16 MiB",
+      hdr_unsupported: "PQ and HLG HDR photos are not supported",
+      heif_alpha_unsupported:
+        "Transparent or auxiliary HEIF primary images are not supported; convert to an opaque SDR RGB photo first",
+      heif_bad_ffmpeg: "Invalid FFmpeg path",
+      heif_bad_grid: "HEIF primary image grid structure is invalid",
+      heif_bad_orientation: "Unsupported HEIF display orientation matrix",
+      heif_decode_failed:
+        "Full HEIF primary image decode failed (requires FFmpeg/ffprobe 9+ with HEIF grid support): {{error}}",
+      heif_dimensions_limit: "HEIF dimensions exceed the 64 MP / 32768 limit",
+      heif_engine_version:
+        "Full HEIF primary image decoding requires a verified FFmpeg/ffprobe 9+ pair; update the configured engine",
+      heif_grid_incomplete: "HEIF tile grid does not cover the complete primary image",
+      heif_hdr_icc_unsupported:
+        "HLG/PQ HDR ICC photos are not supported; explicitly convert to SDR sRGB first",
+      heif_hdr_unsupported:
+        "HLG/PQ HDR photos are not supported; explicitly convert to SDR sRGB first rather than assigning sRGB",
+      heif_incomplete_rgb:
+        "HEIF did not return the complete RGB16 primary image; thumbnail or single-tile fallback is disallowed",
+      heif_meta_too_large: "HEIF meta box exceeds 16 MiB",
+      heif_missing_ffprobe:
+        "HEIF requires a matching ffprobe 9+ next to FFmpeg; configure a complete engine pair",
+      heif_missing_field: "HEIF primary image is missing a valid {{key}}",
+      heif_missing_icc: "HEIF ICC profile is missing",
+      heif_missing_meta: "HEIF is missing primary image metadata",
+      heif_no_streams: "HEIF contains no image streams",
+      heif_not_hevc: "This HEIF primary image is not a supported HEVC image",
+      heif_output_limit: "HEIF decoder output exceeded the expected limit",
+      heif_primary_missing:
+        "FFmpeg did not identify the complete HEIF primary image; thumbnail or first-tile fallback is disallowed",
+      heif_probe_invalid: "Invalid HEIF probe output: {{error}}",
+      heif_spawn_failed: "Could not start HEIF decoder {{path}}: {{error}}",
+      heif_structure_invalid: "Invalid HEIF metadata structure",
+      heif_tile_color_mismatch:
+        "HEIF primary grid tiles have inconsistent color declarations",
+      heif_tile_depth_mismatch:
+        "HEIF primary grid tiles have inconsistent color or bit depth",
+      heif_tile_icc_mismatch: "HEIF primary image tiles have mismatched ICC profiles",
+      heif_tile_pixel_limit: "Total HEIF tile pixels exceed the limit",
+      heif_timeout: "HEIF full decode or probe timed out",
+      heif_too_many_props: "Too many HEIF property associations",
+      heif_too_many_refs: "Too many HEIF primary image references",
+      heif_unsupported_pixfmt: "Unsupported HEIF pixel format",
+      heif_unsupported_ycbcr:
+        "HEIF does not declare a supported YCbCr matrix/range; convert to a 16-bit sRGB TIFF or PNG first",
+      icc_channel_mismatch: "ICC profile does not match the photo channels",
+      icc_invalid: "Invalid ICC profile: {{error}}",
+      icc_read_failed: "Could not read photo ICC profile: {{error}}",
+      icc_too_large: "ICC profile exceeds 4 MiB",
+      input_profile_invalid:
+        "The photo ICC is invalid; explicitly assign its input color space.",
+      input_profile_unknown:
+        "The photo has no color profile; explicitly assign its input color space.",
+      invalid_png_output: "Invalid PNG output",
       lut_changed: "The LUT changed during preview; re-confirm it",
+      lut_failed: "Photo LUT processing failed: {{error}}",
       lut_needs_srgb: "Confirm this LUT uses sRGB input and output",
+      lut_output_length: "Photo LUT output length does not match dimensions",
+      lut_pipe_failed: "Could not open photo processing pipes",
+      lut_spawn_failed: "Could not start photo LUT processing: {{error}}",
+      lut_timeout: "Photo LUT processing timed out",
+      lut_transfer_failed: "Photo pixel transfer failed: {{error}}",
       lut_unconfirmed:
         "The LUT changed or is unconfirmed; re-confirm sRGB usage",
+      memory_budget:
+        "Photo processing exceeds the memory budget; use a smaller source photo or a machine with more memory — export dimensions are never silently reduced",
+      metadata_overflow: "PNG metadata length overflowed",
+      metadata_parse_failed: "Could not parse photo metadata",
+      metadata_preserve_failed: "Could not preserve photo metadata: {{error}}",
+      metadata_too_large: "Photo metadata exceeds 16 MiB",
+      metadata_verify_failed: "Photo metadata verification failed: {{tag}}",
+      metadata_write_failed: "Could not write photo metadata",
       missing_options: "Missing photo export options",
+      multipage_tiff:
+        "Multi-page TIFF files are not supported; export a single image first",
+      name_taken: "Output filename remained occupied; try exporting again",
+      orientation_read_failed: "Could not read photo orientation: {{error}}",
+      output_exists: "Photo output already exists; overwriting is disallowed",
+      output_unreadable: "Exported photo could not be read back: {{error}}",
+      output_verify_failed:
+        "Photo output verification failed: {{format}} {{width}}×{{height}}, {{bits}}-bit, ICC {{icc}}, alpha {{alpha}}, orientation {{orientation}}",
+      pixel_limit: "Photo pixel count must be between 1 and 64 megapixels",
+      png_bad_color: "Invalid PNG color declaration",
+      publish_failed:
+        "Photo publication failed; existing files remain intact: {{error}}",
+      raw_develop_failed:
+        "LibRaw {{version}} could not fully develop Sony ARW: {{error}}; export a 16-bit sRGB TIFF using a RAW developer that supports this camera/compression",
+      raw_on_rgb: "RAW development parameters cannot be applied to standard RGB photos",
+      raw_profile:
+        "ARW is developed from sensor RAW; an RGB input profile cannot be assigned",
       region_bounds: "Photo region is out of bounds or exceeds 1024 px",
       source_changed: "Source photo changed; preview again",
+      source_changed_decode: "Source photo changed during decoding",
+      source_changed_develop: "Source photo changed during RAW development",
+      source_changed_export: "Source photo changed; re-read before exporting",
+      source_changed_probe: "Source photo changed during probing",
+      source_changed_publish:
+        "Source photo changed during processing; output was not published",
+      source_changed_read: "Source photo changed while reading metadata",
       thumb_failed: "Photo thumbnail failed",
+      tiff_color_unsupported:
+        "TIFF supports 8/16-bit RGB or grayscale; alpha, CMYK, and floating-point TIFFs are not supported",
+      tiff_dir_overflow: "TIFF directory length overflowed",
+      tiff_dir_too_large: "TIFF directory is too large",
+      tiff_icc_mismatch: "TIFF ICC profile bytes did not match",
+      tiff_icc_verify_failed: "TIFF ICC tag verification failed: {{error}}",
+      tiff_structure_unsupported: "Unsupported TIFF structure",
+      tiff_too_large: "TIFF exceeds the standard 32-bit file size limit",
+      too_large: "Photo must be a regular file smaller than 512 MiB",
+      unrecognized_format: "Unrecognized photo format",
+      unsupported_format: "Photo mode supports JPEG, PNG, and single-page TIFF",
+    },
+    playback: {
+      bad_grid: "Playback LUT grid must be a perfect square between 16 and 64",
+      bake_failed: "Baked playback LUT dimensions are invalid",
+      media_missing: "Re-import a valid MP4, MOV, or M4V video",
+      unsupported_space:
+        "Real-time playback supports only Auto or Rec.709 input; use still-frame preview for other color spaces",
+    },
+    preset: {
+      bad_id: "Invalid or duplicate look preset ID",
+      bad_intensity: "Preset LUT strength must be between 0 and 100",
+      bad_lut: "Invalid preset LUT path or content fingerprint",
+      bad_name:
+        "Preset name must be 1–80 characters without control characters",
+      duplicate_name:
+        "A preset with this name already exists for this media type",
+      limit: "You can save up to 100 look presets",
+      raw_photo_only: "RAW development parameters apply only to photo presets",
     },
     preview: {
       bad_client: "Invalid preview client identifier",
@@ -735,6 +897,13 @@ export default {
       timeout:
         "Preview timed out; retry or pick an earlier position in the video",
       too_many: "Too many concurrent preview requests; try again later",
+    },
+    progress: {
+      cancelled: "Export cancelled",
+      completed: "Export completed",
+      exporting: "Exporting · {{codec}}",
+      hw_fallback: "Hardware encoding fell back; retrying with {{codec}}",
+      preparing: "Preparing export",
     },
     settings: {
       bad_10bit_codec: "10-bit output supports only HEVC and ProRes HQ",

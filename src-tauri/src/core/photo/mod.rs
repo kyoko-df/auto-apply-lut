@@ -142,12 +142,18 @@ impl PhotoOutput {
     pub fn validate(&self, has_alpha: bool) -> Result<(), String> {
         match self {
             Self::Jpeg { quality, .. } if !(1..=100).contains(quality) => {
-                return Err("JPEG 质量必须在 1–100 之间".into())
+                return Err(crate::types::ui_err(
+                    "photo.bad_jpeg_quality",
+                    "JPEG 质量必须在 1–100 之间",
+                ))
             }
             Self::Png { bit_depth, .. } | Self::Tiff { bit_depth, .. }
                 if ![8, 16].contains(bit_depth) =>
             {
-                return Err("照片位深必须为 8 或 16".into())
+                return Err(crate::types::ui_err(
+                    "photo.bad_bit_depth",
+                    "照片位深必须为 8 或 16",
+                ))
             }
             _ => {}
         }
@@ -155,7 +161,10 @@ impl PhotoOutput {
             && !matches!(self, Self::Png { .. })
             && matches!(self.alpha_policy(), AlphaPolicy::Preserve)
         {
-            return Err("透明照片导出为 JPEG 或 TIFF 时，请明确选择合成背景".into());
+            return Err(crate::types::ui_err(
+                "photo.alpha_needs_matte",
+                "透明照片导出为 JPEG 或 TIFF 时，请明确选择合成背景",
+            ));
         }
         Ok(())
     }
@@ -200,7 +209,7 @@ pub struct PhotoFrame {
 
 pub fn check_cancel(token: &tokio_util::sync::CancellationToken) -> Result<(), String> {
     if token.is_cancelled() {
-        Err("照片处理已取消".into())
+        Err(crate::types::ui_err("photo.cancelled", "照片处理已取消"))
     } else {
         Ok(())
     }

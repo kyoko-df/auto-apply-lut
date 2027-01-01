@@ -1,5 +1,5 @@
 use super::{check_cancel, color, metadata, PhotoFrame, PhotoOutput, SourceInterpretation};
-use crate::types::ui_err;
+use crate::types::{ui_err, ui_err_p};
 use image::{ImageDecoder, ImageEncoder};
 use little_exif::{exif_tag::ExifTag, metadata::Metadata};
 use std::{
@@ -30,7 +30,9 @@ pub fn decode_with_engine(
     }
     let header = metadata::header(path)?;
     let icc = match source {
-        SourceInterpretation::Raw { .. } => return Err("RAW 参数不能用于普通照片".into()),
+        SourceInterpretation::Raw { .. } => {
+            return Err(ui_err("photo.raw_on_rgb", "RAW 参数不能用于普通照片"))
+        }
         SourceInterpretation::Assign { space } => metadata::assigned_icc(*space)?,
         SourceInterpretation::Embedded => match header.icc {
             Some(icc) if header.info.color_status == "embedded" => icc,
@@ -52,11 +54,16 @@ pub fn decode_with_engine(
     let decoder = metadata::reader(path)?
         .into_decoder()
         .map_err(|e| e.to_string())?;
-    let orientation =
-        image::metadata::Orientation::from_exif(header.info.orientation).ok_or("照片方向无效")?;
+    let orientation = image::metadata::Orientation::from_exif(header.info.orientation)
+        .ok_or_else(|| ui_err("photo.bad_orientation", "照片方向无效"))?;
     check_cancel(cancel)?;
-    let mut image =
-        image::DynamicImage::from_decoder(decoder).map_err(|e| format!("照片解码失败：{e}"))?;
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| {
+        ui_err_p(
+            "photo.decode_failed",
+            serde_json::json!({ "error": e.to_string() }),
+            format!("照片解码失败：{e}"),
+        )
+    })?;
     check_cancel(cancel)?;
     image.apply_orientation(orientation);
     let rgba = image.into_rgba16();
@@ -200,8 +207,14 @@ pub fn capture_metadata(path: &Path, preserve: bool, gps: bool) -> Result<Metada
         }
     }
     let source = std::panic::catch_unwind(|| Metadata::new_from_path(path))
-        .map_err(|_| "照片元数据解析失败")?
-        .map_err(|e| format!("无法保留照片元数据：{e}"))?;
+        .map_err(|_| ui_err("photo.metadata_parse_failed", "照片元数据解析失败"))?
+        .map_err(|e| {
+            ui_err_p(
+                "photo.metadata_preserve_failed",
+                serde_json::json!({ "error": e.to_string() }),
+                format!("无法保留照片元数据：{e}"),
+            )
+        })?;
     Ok(metadata_allowlist(&source, gps))
 }
 
@@ -267,7 +280,7 @@ pub fn write_metadata(
         write_png_exif(path, &written)?;
     } else {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| written.write_to_file(path)))
-            .map_err(|_| "照片元数据写入失败")?
+            .map_err(|_| ui_err("photo.metadata_write_failed", "照片元数据写入失败"))?
             .map_err(|e| e.to_string())?;
         if metadata::reader(path)?.format() == Some(image::ImageFormat::Tiff) {
             let icc = color::profile(super::PhotoSpace::Srgb)?
@@ -279,7 +292,12 @@ pub fn write_metadata(
     let actual = Metadata::new_from_path(path).map_err(|e| e.to_string())?;
     for tag in &metadata {
         if actual.get_tag(tag).next() != Some(tag) {
-            return Err(format!("照片元数据验证失败：{:04x}", tag.as_u16()));
+            let tag_hex = format!("{:04x}", tag.as_u16());
+            return Err(ui_err_p(
+                "photo.metadata_verify_failed",
+                serde_json::json!({ "tag": tag_hex }),
+                format!("照片元数据验证失败：{tag_hex}"),
+            ));
         }
     }
     Ok(())
@@ -298,7 +316,12 @@ fn write_tiff_icc(path: &Path, icc: &[u8]) -> Result<(), String> {
     let little = match &header[..4] {
         b"II\x2a\0" => true,
         b"MM\0\x2a" => false,
-        _ => return Err("不支持的 TIFF 结构".into()),
+        _ => {
+            return Err(ui_err(
+                "photo.tiff_structure_unsupported",
+                "不支持的 TIFF 结构",
+            ))
+        }
     };
     let u16_at = |bytes: &[u8]| {
         if little {
@@ -333,7 +356,12 @@ fn write_tiff_icc(path: &Path, icc: &[u8]) -> Result<(), String> {
     let mut count = [0u8; 2];
     file.read_exact(&mut count).map_err(|e| e.to_string())?;
     let count = u16_at(&count) as usize;
-    let mut entries = vec![0u8; count.checked_mul(12).ok_or("TIFF 目录长度溢出")?];
+    let mut entries = vec![
+        0u8;
+        count
+            .checked_mul(12)
+            .ok_or_else(|| ui_err("photo.tiff_dir_overflow", "TIFF 目录长度溢出"))?
+    ];
     file.read_exact(&mut entries).map_err(|e| e.to_string())?;
     let mut next = [0u8; 4];
     file.read_exact(&mut next).map_err(|e| e.to_string())?;
@@ -343,24 +371,26 @@ fn write_tiff_icc(path: &Path, icc: &[u8]) -> Result<(), String> {
         .map(|e| e.to_vec())
         .collect();
     if entries.len() >= u16::MAX as usize {
-        return Err("TIFF 目录过大".into());
+        return Err(ui_err("photo.tiff_dir_too_large", "TIFF 目录过大"));
     }
     let end = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
     if end % 2 != 0 {
         file.write_all(&[0]).map_err(|e| e.to_string())?;
     }
     let profile_offset = u32::try_from(file.stream_position().map_err(|e| e.to_string())?)
-        .map_err(|_| "TIFF 超过标准文件长度")?;
+        .map_err(|_| ui_err("photo.tiff_too_large", "TIFF 超过标准文件长度"))?;
     file.write_all(icc).map_err(|e| e.to_string())?;
     if icc.len() % 2 != 0 {
         file.write_all(&[0]).map_err(|e| e.to_string())?;
     }
     let ifd_offset = u32::try_from(file.stream_position().map_err(|e| e.to_string())?)
-        .map_err(|_| "TIFF 超过标准文件长度")?;
+        .map_err(|_| ui_err("photo.tiff_too_large", "TIFF 超过标准文件长度"))?;
     let mut entry = Vec::new();
     entry.extend(word(34675));
     entry.extend(word(7));
-    entry.extend(long(u32::try_from(icc.len()).map_err(|_| "ICC 过大")?));
+    entry.extend(long(
+        u32::try_from(icc.len()).map_err(|_| ui_err("photo.icc_too_large", "ICC 过大"))?,
+    ));
     entry.extend(long(profile_offset));
     entries.push(entry);
     entries.sort_by_key(|e| u16_at(&e[..2]));
@@ -380,9 +410,15 @@ fn write_tiff_icc(path: &Path, icc: &[u8]) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let actual = decoder
         .get_tag_u8_vec(tiff::tags::Tag::IccProfile)
-        .map_err(|e| format!("TIFF ICC 标签验证失败：{e}"))?;
+        .map_err(|e| {
+            ui_err_p(
+                "photo.tiff_icc_verify_failed",
+                serde_json::json!({ "error": e.to_string() }),
+                format!("TIFF ICC 标签验证失败：{e}"),
+            )
+        })?;
     if actual != icc {
-        return Err("TIFF ICC 配置字节不匹配".into());
+        return Err(ui_err("photo.tiff_icc_mismatch", "TIFF ICC 配置字节不匹配"));
     }
     Ok(())
 }
@@ -394,12 +430,12 @@ pub(crate) fn write_png_exif(path: &Path, tags: &Metadata) -> Result<(), String>
         .as_u8_vec(little_exif::filetype::FileExtension::JPEG)
         .map_err(|e| e.to_string())?;
     if app1.len() < 10 || app1.len() > 65537 || &app1[4..10] != b"Exif\0\0" {
-        return Err("照片 EXIF 无法安全编码".into());
+        return Err(ui_err("photo.exif_encode_failed", "照片 EXIF 无法安全编码"));
     }
     let exif = &app1[10..];
     let mut png = std::fs::read(path).map_err(|e| e.to_string())?;
     if png.len() < 33 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
-        return Err("无效 PNG 输出".into());
+        return Err(ui_err("photo.invalid_png_output", "无效 PNG 输出"));
     }
     let mut chunk = Vec::with_capacity(exif.len() + 12);
     chunk.extend_from_slice(&(exif.len() as u32).to_be_bytes());

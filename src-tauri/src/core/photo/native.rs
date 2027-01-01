@@ -85,7 +85,7 @@ fn raw(
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > metadata::MAX_FILE_BYTES {
-        return Err("照片超过 512 MiB".into());
+        return Err(crate::types::ui_err("photo.too_large", "照片超过 512 MiB"));
     }
     check_cancel(token)?;
     let mut info: RawInfo = unsafe { std::mem::zeroed() };
@@ -111,10 +111,21 @@ fn raw(
     };
     check_cancel(token)?;
     if ok == 0 {
-        return Err(format!("LibRaw {} 无法完整显影 Sony ARW：{}；请使用支持该相机/压缩格式的 RAW 显影工具导出 16 位 sRGB TIFF",raw_version(),unsafe{CStr::from_ptr(error.as_ptr())}.to_string_lossy()));
+        let version = raw_version();
+        let detail = unsafe { CStr::from_ptr(error.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        return Err(crate::types::ui_err_p(
+            "photo.raw_develop_failed",
+            serde_json::json!({ "version": version, "error": detail }),
+            format!("LibRaw {version} 无法完整显影 Sony ARW：{detail}；请使用支持该相机/压缩格式的 RAW 显影工具导出 16 位 sRGB TIFF"),
+        ));
     }
     if metadata::version(path)? != version {
-        return Err("源照片在显影期间变化".into());
+        return Err(crate::types::ui_err(
+            "photo.source_changed_develop",
+            "源照片在显影期间变化",
+        ));
     }
     Ok(info)
 }
@@ -188,7 +199,10 @@ pub fn header_with_engine(
         true,
     )?;
     if header.info.source_version != version {
-        return Err("源照片在读取期间变化".into());
+        return Err(crate::types::ui_err(
+            "photo.source_changed_read",
+            "源照片在读取期间变化",
+        ));
     }
     Ok(header)
 }
@@ -199,10 +213,11 @@ pub(super) fn oriented(
     orientation: u8,
 ) -> Result<PhotoFrame, String> {
     let buffer = image::ImageBuffer::<image::Rgb<u16>, _>::from_raw(width, height, rgb)
-        .ok_or("照片像素长度不正确")?;
+        .ok_or_else(|| crate::types::ui_err("photo.bad_pixel_length", "照片像素长度不正确"))?;
     let mut image = image::DynamicImage::ImageRgb16(buffer);
     image.apply_orientation(
-        image::metadata::Orientation::from_exif(orientation).ok_or("照片方向无效")?,
+        image::metadata::Orientation::from_exif(orientation)
+            .ok_or_else(|| crate::types::ui_err("photo.bad_orientation", "照片方向无效"))?,
     );
     let image = image.into_rgb16();
     Ok(PhotoFrame {
@@ -234,7 +249,10 @@ pub fn decode_with_engine(
         )
         || metadata::version(path)? != header.info.source_version
     {
-        return Err("源照片在显影期间变化".into());
+        return Err(crate::types::ui_err(
+            "photo.source_changed_develop",
+            "源照片在显影期间变化",
+        ));
     }
     let linear = color::linear_srgb()?.icc().map_err(|e| e.to_string())?;
     color::to_srgb(&mut rgb, &linear, false, token)?;
