@@ -656,7 +656,21 @@ export default {
         "写真用 LUT が変更されたか未確認です。sRGB 使用を再確認してください",
       photo_needs_space: "{{path}}：入力写真の色空間を明示してください",
     },
+    config: {
+      corrupt_no_backup:
+        "設定ファイルが破損しバックアップできません。元ファイルは保持されます：{{path}}（{{error}}）",
+      mkdir_failed: "設定ディレクトリを作成できません：{{error}}",
+      read_failed:
+        "設定ファイルを読み取れません。デフォルト設定を使用し、元ファイルは保持されます：{{path}}（{{error}}）",
+      replace_failed: "設定ファイルを置き換えられません：{{error}}",
+      save_blocked:
+        "{{reason}}。設定ディレクトリのアクセス権限を修復してからアプリを再起動してください",
+      serialize_failed: "設定をシリアライズできません：{{error}}",
+      temp_failed: "一時設定ファイルを作成できません：{{error}}",
+      write_failed: "設定ファイルに書き込めません：{{error}}",
+    },
     encoding: {
+      bad_10bit_codec: "10-bit 出力には HEVC または ProRes を選択してください",
       bad_audio_codec: "対応していない音声エンコーダー",
       bad_bit_depth: "出力ビット深度は 8 または 10 bit のみ対応",
       bad_bitrate: "ビットレートは正の値（例：12M、8000k）にしてください",
@@ -671,15 +685,21 @@ export default {
       bad_webm: "WebM には VP9 映像と Opus 音声が必要です",
     },
     ffmpeg: {
+      encode_failed: "{{codec}} エンコードに失敗しました（{{status}}）：{{error}}",
       invalid_tool:
         "選択したプログラムは有効な {{name}} ではありません：{{path}}",
       no_stderr: "FFmpeg の出力を読み取れません",
+      not_found:
+        "利用可能な FFmpeg / FFprobe が見つかりません。エンジン同梱の Full 版を使用するか、設定で FFmpeg パスを指定してください。",
       probe_exec: "{{name}} {{path}} を実行できません：{{error}}",
       probe_failed: "{{name}} のバージョンチェックに失敗しました：{{stderr}}",
       probe_timeout:
         "{{name}} のチェックがタイムアウトしました。実行ファイルを確認してください：{{path}}",
       spawn_failed:
         "FFmpeg を起動できません。設定のパスを確認してください：{{error}}",
+      video_probe_exec: "FFprobe {{path}} を実行できません：{{error}}",
+      video_probe_timeout:
+        "動画情報の読み取りがタイムアウトしました。動画ファイルまたは FFprobe パスを確認してください",
     },
     fs: {
       not_a_file: "ファイルを選択してください：{{path}}",
@@ -695,8 +715,18 @@ export default {
         "ログファイルが 2 MB を超えています。ログディレクトリで直接確認してください",
     },
     lut: {
+      bad_1d_channels:
+        "1D LUT のチャンネル長が一致しないか、データ点が不足しています",
+      bad_1d_values: "1D LUT に無効な値または入力範囲が含まれています",
       missing: "ファイルが存在しません",
+      missing_1d_channels: "1D LUT のチャンネルデータが不足しています",
+      mixed_cube:
+        "1D と 3D テーブルを同時に含む CUBE には対応していません。先に分割してください",
+      read_cube_failed: "CUBE を読み取れません：{{error}}",
+      read_failed: "LUT {{path}} を読み取れません：{{error}}",
       too_large: "LUT は 64 MiB を超えられません",
+      unknown_dimension: "LUT の次元を認識できません",
+      unsupported_format: "対応していない LUT 形式です",
     },
     output: {
       bad_dir: "出力ディレクトリが無効です：{{error}}",
@@ -705,28 +735,161 @@ export default {
         "同名の出力が多すぎます。書き出し先またはファイル名を変更してください",
     },
     photo: {
-      bad_raw_settings: "RAW 設定は ARW 専用です。露出は −2～+3 EV の範囲で指定してください",
-      raw_profile: "ARW はセンサー RAW から現像するため、RGB 入力プロファイルは指定できません",
-      input_profile_unknown:
-        "写真にカラープロファイルがありません。入力色空間を明示的に指定してください。",
-      input_profile_invalid:
-        "写真の ICC が無効です。入力色空間を明示的に指定してください。",
-
+      alpha_needs_matte:
+        "透明な写真を JPEG または TIFF に書き出す前に、合成背景を明示的に選択してください",
+      apng_unsupported: "アニメーション APNG には対応していません",
+      bad_bit_depth: "写真のビット深度は 8 または 16 にしてください",
+      bad_integer_depth: "写真は 8 ビットまたは 16 ビット整数画像である必要があります",
+      bad_intensity: "写真用 LUT 強度は 0〜1 の範囲にしてください",
+      bad_jpeg_quality: "JPEG 品質は 1〜100 の範囲にしてください",
+      bad_orientation: "写真の向きが無効です",
+      bad_output_dir: "写真出力ディレクトリが無効です",
+      bad_pixel_length: "写真のピクセルデータ長が寸法と一致しません",
+      bad_raw_settings:
+        "RAW 設定は ARW 専用です。露出は −2～+3 EV の範囲で指定してください",
       bad_request: "写真プレビューのリクエストが無効です",
       bad_size: "写真プレビューのサイズは 160〜1920 にしてください",
+      bigtiff_unsupported: "BigTIFF には対応していません",
       cache_stale: "写真キャッシュが変更されました。再試行してください",
+      cancelled: "写真処理がキャンセルされました",
+      cmyk_unsupported: "CMYK 写真には対応していません",
       compare_too_large:
         "写真比較画像が 16 MiB を超えています。表示領域を縮小してください",
+      decode_failed: "写真のデコードに失敗しました：{{error}}",
+      dimensions_overflow: "写真の寸法がオーバーフローしました",
       display_too_large:
         "写真表示画像がサイズ上限を超えています。表示領域を縮小してください",
+      exif_encode_failed: "写真の EXIF メタデータを安全にエンコードできません",
+      exif_too_large: "写真の EXIF メタデータが 16 MiB を超えています",
+      hdr_unsupported: "PQ / HLG の HDR 写真には対応していません",
+      heif_alpha_unsupported:
+        "透過または補助プライマリ画像の HEIF には対応していません。不透明な SDR RGB 写真に変換してください",
+      heif_bad_ffmpeg: "FFmpeg パスが無効です",
+      heif_bad_grid: "HEIF プライマリ画像のグリッド構造が無効です",
+      heif_bad_orientation: "この HEIF 方向行列には対応していません",
+      heif_decode_failed:
+        "HEIF プライマリ画像の完全デコードに失敗しました（HEIF グリッド対応の FFmpeg/ffprobe 9+ が必要です）：{{error}}",
+      heif_dimensions_limit: "HEIF の寸法が 64 MP / 32768 の上限を超えています",
+      heif_engine_version:
+        "完全な HEIF プライマリ画像には検証済みの FFmpeg/ffprobe 9+ が必要です。設定されたエンジンを更新してください",
+      heif_grid_incomplete: "HEIF タイルグリッドがプライマリ画像全体を覆っていません",
+      heif_hdr_icc_unsupported:
+        "HLG/PQ HDR ICC 写真には対応していません。先に明示的に SDR sRGB に変換してください",
+      heif_hdr_unsupported:
+        "HLG/PQ HDR 写真には対応していません。sRGB 指定で回避せず、先に SDR sRGB に変換してください",
+      heif_incomplete_rgb:
+        "HEIF が完全な RGB16 プライマリ画像を返しませんでした。サムネイルや単一タイルへのフォールバックは禁止されています",
+      heif_meta_too_large: "HEIF meta ボックスが 16 MiB を超えています",
+      heif_missing_ffprobe:
+        "HEIF には現在の FFmpeg と対になる ffprobe 9+ が必要です。完全なエンジンペアを設定してください",
+      heif_missing_field: "HEIF プライマリ画像に有効な {{key}} がありません",
+      heif_missing_icc: "HEIF の ICC プロファイルが不足しています",
+      heif_missing_meta: "HEIF にプライマリ画像のメタデータがありません",
+      heif_no_streams: "HEIF に画像ストリームがありません",
+      heif_not_hevc: "この HEIF プライマリ画像は対応する HEVC 画像ではありません",
+      heif_output_limit: "HEIF デコーダーの出力が上限を超えました",
+      heif_primary_missing:
+        "FFmpeg が完全な HEIF プライマリ画像を認識できませんでした。サムネイルや先頭タイルへのフォールバックは禁止されています",
+      heif_probe_invalid: "HEIF プローブ結果が無効です：{{error}}",
+      heif_spawn_failed: "HEIF デコーダー {{path}} を起動できません：{{error}}",
+      heif_structure_invalid: "HEIF メタデータ構造が無効です",
+      heif_tile_color_mismatch:
+        "HEIF プライマリグリッドのタイル間で色宣言が一致しません",
+      heif_tile_depth_mismatch:
+        "HEIF プライマリグリッドのタイル間で色情報またはビット深度が一致しません",
+      heif_tile_icc_mismatch:
+        "HEIF プライマリ画像のタイル間で ICC プロファイルが一致しません",
+      heif_tile_pixel_limit: "HEIF タイルの合計画素数が上限を超えています",
+      heif_timeout: "HEIF の完全デコード／プローブがタイムアウトしました",
+      heif_too_many_props: "HEIF のプロパティ関連付けが多すぎます",
+      heif_too_many_refs: "HEIF プライマリ画像の参照が多すぎます",
+      heif_unsupported_pixfmt: "対応していない HEIF ピクセル形式です",
+      heif_unsupported_ycbcr:
+        "HEIF が対応する YCbCr 行列／レンジを宣言していないため正しくデコードできません。先に 16 ビット sRGB TIFF/PNG に変換してください",
+      icc_channel_mismatch: "ICC プロファイルが写真のチャンネルと一致しません",
+      icc_invalid: "無効な ICC プロファイル：{{error}}",
+      icc_read_failed: "写真の ICC プロファイルを読み取れません：{{error}}",
+      icc_too_large: "ICC プロファイルが 4 MiB を超えています",
+      input_profile_invalid:
+        "写真の ICC が無効です。入力色空間を明示的に指定してください。",
+      input_profile_unknown:
+        "写真にカラープロファイルがありません。入力色空間を明示的に指定してください。",
+      invalid_png_output: "無効な PNG 出力です",
       lut_changed: "プレビュー中に LUT が変更されました。再確認してください",
+      lut_failed: "写真の LUT 処理に失敗しました：{{error}}",
       lut_needs_srgb: "この LUT が sRGB 入出力であることを確認してください",
+      lut_output_length: "写真の LUT 出力長が寸法と一致しません",
+      lut_pipe_failed: "写真処理パイプを開けません",
+      lut_spawn_failed: "写真の LUT 処理を起動できません：{{error}}",
+      lut_timeout: "写真の LUT 処理がタイムアウトしました",
+      lut_transfer_failed: "写真のピクセル転送に失敗しました：{{error}}",
       lut_unconfirmed:
         "LUT が変更されたか未確認です。sRGB 使用を再確認してください",
+      memory_budget:
+        "写真処理がメモリ予算を超えています。小さい元写真を使用するか、メモリの多い端末で実行してください（出力サイズは自動縮小しません）",
+      metadata_overflow: "PNG メタデータ長がオーバーフローしました",
+      metadata_parse_failed: "写真メタデータの解析に失敗しました",
+      metadata_preserve_failed: "写真メタデータを保持できません：{{error}}",
+      metadata_too_large: "写真メタデータが 16 MiB を超えています",
+      metadata_verify_failed: "写真メタデータの検証に失敗しました：{{tag}}",
+      metadata_write_failed: "写真メタデータの書き込みに失敗しました",
       missing_options: "写真書き出しオプションがありません",
+      multipage_tiff:
+        "複数ページ TIFF には対応していません。先に単一画像を書き出してください",
+      name_taken: "出力ファイル名が使用され続けています。再度書き出してください",
+      orientation_read_failed: "写真の向きを読み取れません：{{error}}",
+      output_exists: "写真出力がすでに存在するため上書きできません",
+      output_unreadable: "書き出した写真を読み戻せません：{{error}}",
+      output_verify_failed:
+        "写真出力の検証に失敗しました：{{format}} {{width}}×{{height}}、{{bits}} bit、ICC {{icc}}、透過 {{alpha}}、向き {{orientation}}",
+      pixel_limit: "写真の画素数は 1〜6400 万画素の範囲である必要があります",
+      png_bad_color: "PNG の色宣言が無効です",
+      publish_failed:
+        "写真の公開に失敗しました。既存ファイルは保持されています：{{error}}",
+      raw_develop_failed:
+        "LibRaw {{version}} で Sony ARW を完全現像できません：{{error}}。このカメラ／圧縮形式に対応する RAW 現像ツールで 16 ビット sRGB TIFF に書き出してください",
+      raw_on_rgb: "RAW 現像パラメーターは通常の RGB 写真には使用できません",
+      raw_profile:
+        "ARW はセンサー RAW から現像するため、RGB 入力プロファイルは指定できません",
       region_bounds: "写真の表示領域が範囲外または 1024 px を超えています",
       source_changed: "元の写真が変更されました。再度プレビューしてください",
+      source_changed_decode: "デコード中に元の写真が変更されました",
+      source_changed_develop: "現像中に元の写真が変更されました",
+      source_changed_export:
+        "元の写真が変更されました。再読み込みしてから書き出してください",
+      source_changed_probe: "プローブ中に元の写真が変更されました",
+      source_changed_publish:
+        "処理中に元の写真が変更されたため出力を公開しませんでした",
+      source_changed_read: "読み取り中に元の写真が変更されました",
       thumb_failed: "写真のサムネイル生成に失敗しました",
+      tiff_color_unsupported:
+        "TIFF は 8/16 ビット RGB またはグレースケールのみ対応し、透過・CMYK・浮動小数点データには非対応です",
+      tiff_dir_overflow: "TIFF ディレクトリ長がオーバーフローしました",
+      tiff_dir_too_large: "TIFF ディレクトリが大きすぎます",
+      tiff_icc_mismatch: "TIFF の ICC プロファイルバイトが一致しません",
+      tiff_icc_verify_failed: "TIFF の ICC タグ検証に失敗しました：{{error}}",
+      tiff_structure_unsupported: "対応していない TIFF 構造です",
+      tiff_too_large: "TIFF が標準ファイルサイズ上限を超えています",
+      too_large: "写真は 512 MiB 未満の通常ファイルである必要があります",
+      unrecognized_format: "写真形式を認識できません",
+      unsupported_format: "写真モードは JPEG、PNG、単一ページ TIFF に対応します",
+    },
+    playback: {
+      bad_grid: "再生用 LUT グリッドは 16〜64 の平方数にしてください",
+      bake_failed: "再生用 LUT のベイク結果サイズが異常です",
+      media_missing: "有効な MP4、MOV、または M4V 動画を再インポートしてください",
+      unsupported_space:
+        "リアルタイム再生は自動または Rec.709 入力のみ対応しています。他の色空間はフレームプレビューで確認してください",
+    },
+    preset: {
+      bad_id: "ルックプリセット ID が無効または重複しています",
+      bad_intensity: "プリセットの LUT 強度は 0〜100 の範囲にしてください",
+      bad_lut: "プリセットの LUT パスまたは内容指紋が無効です",
+      bad_name:
+        "プリセット名は制御文字を含まない 1〜80 文字にしてください",
+      duplicate_name: "同じメディア種別に同名のプリセットがすでに存在します",
+      limit: "ルックプリセットは最大 100 件まで保存できます",
+      raw_photo_only: "RAW 現像パラメーターは写真プリセット専用です",
     },
     preview: {
       bad_client: "プレビュークライアント ID が無効です",
@@ -748,6 +911,14 @@ export default {
         "プレビューがタイムアウトしました。再試行するか、動画の早い位置を選択してください",
       too_many:
         "同時プレビューリクエストが多すぎます。しばらくしてから再試行してください",
+    },
+    progress: {
+      cancelled: "書き出しをキャンセルしました",
+      completed: "書き出し完了",
+      exporting: "書き出し中 · {{codec}}",
+      hw_fallback:
+        "ハードウェアエンコードからフォールバックし、{{codec}} で再試行中",
+      preparing: "書き出しを準備中",
     },
     settings: {
       bad_10bit_codec: "10 bit 出力は HEVC と ProRes HQ のみ対応",

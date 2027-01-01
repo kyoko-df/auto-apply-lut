@@ -1,5 +1,6 @@
 //! Single-frame RGB16 bridge. LUT math and escaping remain in the shared graph.
 use super::lut::build_lut_filter;
+use crate::types::{ui_err, ui_err_p};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -47,17 +48,19 @@ pub async fn grade_rgb16_with_timeout(
     let samples = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(3))
-        .ok_or("照片尺寸溢出")?;
+        .ok_or_else(|| ui_err("photo.dimensions_overflow", "照片尺寸溢出"))?;
     if width == 0 || height == 0 || rgb.len() != samples {
-        return Err("照片像素长度不正确".into());
+        return Err(ui_err("photo.bad_pixel_length", "照片像素长度不正确"));
     }
     if cancel.is_cancelled() {
-        return Err("照片处理已取消".into());
+        return Err(ui_err("photo.cancelled", "照片处理已取消"));
     }
     if luts.is_empty() || intensity == 0.0 {
         return Ok(rgb);
     }
-    let bytes = samples.checked_mul(2).ok_or("照片尺寸溢出")?;
+    let bytes = samples
+        .checked_mul(2)
+        .ok_or_else(|| ui_err("photo.dimensions_overflow", "照片尺寸溢出"))?;
     let mut child = Command::new(engine)
         .args([
             "-hide_banner",
@@ -92,10 +95,25 @@ pub async fn grade_rgb16_with_timeout(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("无法启动照片 LUT 处理：{e}"))?;
-    let mut stdin = child.stdin.take().ok_or("无法打开像素输入")?;
-    let stdout = child.stdout.take().ok_or("无法打开像素输出")?;
-    let mut stderr = child.stderr.take().ok_or("无法读取处理错误")?;
+        .map_err(|e| {
+            ui_err_p(
+                "photo.lut_spawn_failed",
+                serde_json::json!({ "error": e.to_string() }),
+                format!("无法启动照片 LUT 处理：{e}"),
+            )
+        })?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| ui_err("photo.lut_pipe_failed", "无法打开像素输入"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ui_err("photo.lut_pipe_failed", "无法打开像素输出"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| ui_err("photo.lut_pipe_failed", "无法读取处理错误"))?;
     let transfer = async {
         let write = async move {
             for chunk in rgb.chunks(32768) {
@@ -130,22 +148,30 @@ pub async fn grade_rgb16_with_timeout(
         let status = child.wait().await.map_err(|e| e.to_string())?;
         let errors = errors.map_err(|e| e.to_string())?;
         if !status.success() {
-            return Err(format!(
-                "照片 LUT 处理失败：{}",
-                String::from_utf8_lossy(&errors)
+            let message = String::from_utf8_lossy(&errors).into_owned();
+            return Err(ui_err_p(
+                "photo.lut_failed",
+                serde_json::json!({ "error": message }),
+                format!("照片 LUT 处理失败：{message}"),
             ));
         }
-        written.map_err(|e| format!("照片像素传输失败：{e}"))?;
+        written.map_err(|e| {
+            ui_err_p(
+                "photo.lut_transfer_failed",
+                serde_json::json!({ "error": e.to_string() }),
+                format!("照片像素传输失败：{e}"),
+            )
+        })?;
         let output = output.map_err(|e| e.to_string())?;
         if output.len() != bytes {
-            return Err("照片 LUT 输出长度不正确".into());
+            return Err(ui_err("photo.lut_output_length", "照片 LUT 输出长度不正确"));
         }
         Ok(output)
     };
     let result = tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err("照片处理已取消".into()),
-        _ = tokio::time::sleep(timeout) => Err("照片 LUT 处理超时".into()),
+        _ = cancel.cancelled() => Err(ui_err("photo.cancelled", "照片处理已取消")),
+        _ = tokio::time::sleep(timeout) => Err(ui_err("photo.lut_timeout", "照片 LUT 处理超时")),
         result = transfer => result,
     };
     if result.is_err() {
@@ -156,7 +182,7 @@ pub async fn grade_rgb16_with_timeout(
     let mut rgb = Vec::with_capacity(samples);
     for chunk in output.chunks(65536) {
         if cancel.is_cancelled() {
-            return Err("照片处理已取消".into());
+            return Err(ui_err("photo.cancelled", "照片处理已取消"));
         }
         rgb.extend(
             chunk

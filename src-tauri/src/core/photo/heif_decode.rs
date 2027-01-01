@@ -1,6 +1,7 @@
 //! FFmpeg 9+ HEIF primary decoder. Primary IDs and color come from the container;
 //! neither stream 0 nor a successfully decoded thumbnail counts as a full image.
 use super::{check_cancel, color, heif, metadata, native, PhotoFrame, SourceInterpretation};
+use crate::types::{ui_err, ui_err_p};
 use serde_json::Value;
 use std::{
     io::{Read, Seek, SeekFrom},
@@ -37,21 +38,29 @@ fn run(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = Child(
-        command
-            .spawn()
-            .map_err(|e| format!("无法启动 HEIF 解码器 {}：{e}", executable.display()))?,
-    );
+    let mut child = Child(command.spawn().map_err(|e| {
+        ui_err_p(
+            "photo.heif_spawn_failed",
+            serde_json::json!({
+                "path": executable.display().to_string(),
+                "error": e.to_string(),
+            }),
+            format!("无法启动 HEIF 解码器 {}：{e}", executable.display()),
+        )
+    })?);
     let start = Instant::now();
     let status = loop {
         check_cancel(token)?;
         if start.elapsed() > timeout {
-            return Err("HEIF 完整解码/探测超时".into());
+            return Err(ui_err("photo.heif_timeout", "HEIF 完整解码/探测超时"));
         }
         if output.metadata().map_err(|e| e.to_string())?.len() > limit
             || errors.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024
         {
-            return Err("HEIF 解码器输出超过预期范围".into());
+            return Err(ui_err(
+                "photo.heif_output_limit",
+                "HEIF 解码器输出超过预期范围",
+            ));
         }
         if let Some(status) = child.0.try_wait().map_err(|e| e.to_string())? {
             break status;
@@ -65,12 +74,19 @@ fn run(
             .take(16384)
             .read_to_string(&mut message)
             .map_err(|e| e.to_string())?;
-        return Err(format!(
-            "HEIF 完整主图像解码失败（需要支持 HEIF 网格的 FFmpeg/ffprobe 9+）：{message}"
+        return Err(ui_err_p(
+            "photo.heif_decode_failed",
+            serde_json::json!({ "error": message }),
+            format!(
+                "HEIF 完整主图像解码失败（需要支持 HEIF 网格的 FFmpeg/ffprobe 9+）：{message}"
+            ),
         ));
     }
     if output.metadata().map_err(|e| e.to_string())?.len() > limit {
-        return Err("HEIF 解码输出超过预期范围".into());
+        return Err(ui_err(
+            "photo.heif_output_limit",
+            "HEIF 解码输出超过预期范围",
+        ));
     }
     output.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
@@ -93,7 +109,13 @@ fn number(value: &Value, key: &str) -> Result<u32, String> {
     value[key]
         .as_u64()
         .and_then(|v| u32::try_from(v).ok())
-        .ok_or_else(|| format!("HEIF 主图像缺少有效 {key}"))
+        .ok_or_else(|| {
+            ui_err_p(
+                "photo.heif_missing_field",
+                serde_json::json!({ "key": key }),
+                format!("HEIF 主图像缺少有效 {key}"),
+            )
+        })
 }
 fn id(value: &Value) -> Option<u32> {
     u32::from_str_radix(value["id"].as_str()?.trim_start_matches("0x"), 16).ok()
@@ -109,7 +131,7 @@ fn orientation(value: &Value) -> Result<u8, String> {
     };
     let rows: Vec<Vec<i32>> = matrix["displaymatrix"]
         .as_str()
-        .ok_or("HEIF 方向矩阵缺失")?
+        .ok_or_else(|| ui_err("photo.heif_bad_orientation", "HEIF 方向矩阵缺失"))?
         .lines()
         .filter_map(|line| line.split_once(':'))
         .map(|(_, row)| {
@@ -124,7 +146,7 @@ fn orientation(value: &Value) -> Result<u8, String> {
         || rows[1][2] != 0
         || rows[2][2] != 1073741824
     {
-        return Err("HEIF 不支持此方向矩阵".into());
+        return Err(ui_err("photo.heif_bad_orientation", "HEIF 不支持此方向矩阵"));
     }
     let matrix = [rows[0][0], rows[0][1], rows[1][0], rows[1][1]];
     [
@@ -140,7 +162,7 @@ fn orientation(value: &Value) -> Result<u8, String> {
     .iter()
     .position(|v| *v == matrix)
     .map(|i| i as u8 + 1)
-    .ok_or("HEIF 不支持此方向矩阵".into())
+    .ok_or_else(|| ui_err("photo.heif_bad_orientation", "HEIF 不支持此方向矩阵"))
 }
 struct Primary {
     width: u32,
@@ -150,7 +172,9 @@ struct Primary {
     graph: String,
 }
 fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
-    let streams = probe["streams"].as_array().ok_or("HEIF 没有图像流")?;
+    let streams = probe["streams"]
+        .as_array()
+        .ok_or_else(|| ui_err("photo.heif_no_streams", "HEIF 没有图像流"))?;
     let group = probe["stream_groups"]
         .as_array()
         .into_iter()
@@ -158,14 +182,16 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
         .find(|g| id(g) == Some(primary_id));
     let (width, height, orientation, indices, graph) = if let Some(group) = group {
         if group["type"] != "Tile Grid" {
-            return Err("HEIF 主图像不是支持的瓦片网格".into());
+            return Err(ui_err("photo.heif_bad_grid", "HEIF 主图像不是支持的瓦片网格"));
         }
         let c = &group["components"][0];
         let w = number(c, "width")?;
         let h = number(c, "height")?;
-        let tiles = c["subcomponents"].as_array().ok_or("HEIF 主图像缺少瓦片")?;
+        let tiles = c["subcomponents"]
+            .as_array()
+            .ok_or_else(|| ui_err("photo.heif_bad_grid", "HEIF 主图像缺少瓦片"))?;
         if tiles.is_empty() || tiles.len() > 256 || number(c, "nb_tiles")? as usize != tiles.len() {
-            return Err("HEIF 主图像瓦片数量无效".into());
+            return Err(ui_err("photo.heif_bad_grid", "HEIF 主图像瓦片数量无效"));
         }
         let mut indices = Vec::new();
         let mut layout = Vec::new();
@@ -183,16 +209,16 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
                 .checked_add(h)
                 .is_none_or(|v| v > ch)
         {
-            return Err("HEIF 主图像裁切越界".into());
+            return Err(ui_err("photo.heif_bad_grid", "HEIF 主图像裁切越界"));
         }
         for tile in tiles {
             let i = number(tile, "stream_index")?;
             let stream = streams
                 .iter()
                 .find(|s| s["index"] == i)
-                .ok_or("HEIF 网格瓦片流缺失")?;
+                .ok_or_else(|| ui_err("photo.heif_bad_grid", "HEIF 网格瓦片流缺失"))?;
             if indices.contains(&i) {
-                return Err("HEIF 重复瓦片流".into());
+                return Err(ui_err("photo.heif_bad_grid", "HEIF 重复瓦片流"));
             }
             let x = number(tile, "tile_horizontal_offset")?;
             let y = number(tile, "tile_vertical_offset")?;
@@ -203,13 +229,13 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
                 || y.checked_add(th)
                     .is_none_or(|v| v > number(c, "coded_height").unwrap_or(0))
             {
-                return Err("HEIF 瓦片越界".into());
+                return Err(ui_err("photo.heif_bad_grid", "HEIF 瓦片越界"));
             }
             if rectangles
                 .iter()
                 .any(|&(rx, ry, rw, rh)| x < rx + rw && rx < x + tw && y < ry + rh && ry < y + th)
             {
-                return Err("HEIF 网格瓦片重叠".into());
+                return Err(ui_err("photo.heif_bad_grid", "HEIF 网格瓦片重叠"));
             }
             rectangles.push((x, y, tw, th));
             area += u64::from(tw) * u64::from(th);
@@ -218,10 +244,13 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
             pads.push_str(&format!("[0:{i}]"));
         }
         if area != u64::from(cw) * u64::from(ch) {
-            return Err("HEIF 网格未覆盖完整主图像".into());
+            return Err(ui_err(
+                "photo.heif_grid_incomplete",
+                "HEIF 网格未覆盖完整主图像",
+            ));
         }
         if area > metadata::MAX_PIXELS * 2 {
-            return Err("HEIF 瓦片总像素超过限制".into());
+            return Err(ui_err("photo.heif_tile_pixel_limit", "HEIF 瓦片总像素超过限制"));
         }
         // A validated 1x1 grid already contains the complete coded image;
         // xstack requires at least two inputs, so crop its tile directly.
@@ -240,7 +269,12 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
         let s = streams
             .iter()
             .find(|s| id(s) == Some(primary_id))
-            .ok_or("FFmpeg 未识别 HEIF 完整主图像；禁止回退缩略图或第一块瓦片")?;
+            .ok_or_else(|| {
+                ui_err(
+                    "photo.heif_primary_missing",
+                    "FFmpeg 未识别 HEIF 完整主图像；禁止回退缩略图或第一块瓦片",
+                )
+            })?;
         let i = number(s, "index")?;
         (
             number(s, "width")?,
@@ -256,14 +290,20 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
         || height > 32768
         || u64::from(width) * u64::from(height) > metadata::MAX_PIXELS
     {
-        return Err("HEIF 尺寸超过 64 MP / 32768 限制".into());
+        return Err(ui_err(
+            "photo.heif_dimensions_limit",
+            "HEIF 尺寸超过 64 MP / 32768 限制",
+        ));
     }
     let mut bits = 0;
     let mut properties = None;
     for i in indices {
         let stream = streams.iter().find(|s| s["index"] == i).unwrap();
         if stream["codec_name"] != "hevc" {
-            return Err("此 HEIF 主图像不是支持的 HEVC 图像".into());
+            return Err(ui_err(
+                "photo.heif_not_hevc",
+                "此 HEIF 主图像不是支持的 HEVC 图像",
+            ));
         }
         let pixel = stream["pix_fmt"].as_str().unwrap_or("");
         if pixel.starts_with("yuv")
@@ -272,7 +312,10 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
                 Some("bt709" | "bt470bg" | "smpte170m" | "bt2020nc" | "smpte240m" | "fcc")
             ) || !matches!(stream["color_range"].as_str(), Some("pc" | "tv")))
         {
-            return Err("HEIF 未声明支持的 YCbCr 矩阵/范围，无法正确解码；请先完整转换为 16 位 sRGB TIFF/PNG".into());
+            return Err(ui_err(
+                "photo.heif_unsupported_ycbcr",
+                "HEIF 未声明支持的 YCbCr 矩阵/范围，无法正确解码；请先完整转换为 16 位 sRGB TIFF/PNG",
+            ));
         }
         let depth = if pixel.contains("10") {
             10
@@ -281,13 +324,16 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
         } else if pixel.starts_with("yuv") {
             8
         } else {
-            return Err("HEIF 像素格式不支持".into());
+            return Err(ui_err("photo.heif_unsupported_pixfmt", "HEIF 像素格式不支持"));
         };
         if matches!(
             stream["color_transfer"].as_str(),
             Some("arib-std-b67" | "smpte2084")
         ) {
-            return Err("HLG/PQ HDR 照片尚不支持；请先明确转换为 SDR sRGB".into());
+            return Err(ui_err(
+                "photo.heif_hdr_unsupported",
+                "HLG/PQ HDR 照片尚不支持；请先明确转换为 SDR sRGB",
+            ));
         }
         let next = (
             stream["color_space"].clone(),
@@ -297,7 +343,10 @@ fn primary(probe: &Value, primary_id: u32) -> Result<Primary, String> {
             depth,
         );
         if properties.as_ref().is_some_and(|p| p != &next) {
-            return Err("HEIF 主图像网格瓦片色彩/位深不一致".into());
+            return Err(ui_err(
+                "photo.heif_tile_depth_mismatch",
+                "HEIF 主图像网格瓦片色彩/位深不一致",
+            ));
         }
         properties = Some(next);
         bits = depth;
@@ -324,22 +373,25 @@ fn inspect(
             ..
         }
     ) {
-        return Err(
-            "HLG/PQ HDR 照片尚不支持；请先明确转换为 SDR sRGB，不能通过指定 sRGB 跳过 HDR 转换"
-                .into(),
-        );
+        return Err(ui_err(
+            "photo.heif_hdr_unsupported",
+            "HLG/PQ HDR 照片尚不支持；请先明确转换为 SDR sRGB，不能通过指定 sRGB 跳过 HDR 转换",
+        ));
     }
     let ffmpeg = resolve_engine(engine)?;
     let ffprobe = ffmpeg
         .parent()
-        .ok_or("FFmpeg 路径无效")?
+        .ok_or_else(|| ui_err("photo.heif_bad_ffmpeg", "FFmpeg 路径无效"))?
         .join(if cfg!(windows) {
             "ffprobe.exe"
         } else {
             "ffprobe"
         });
     if !ffprobe.is_file() {
-        return Err("HEIF 需要与当前 FFmpeg 配套的 ffprobe 9+；请配置完整引擎对".into());
+        return Err(ui_err(
+            "photo.heif_missing_ffprobe",
+            "HEIF 需要与当前 FFmpeg 配套的 ffprobe 9+；请配置完整引擎对",
+        ));
     }
     for executable in [&ffmpeg, &ffprobe] {
         let output = run(
@@ -358,9 +410,10 @@ fn inspect(
             .next()
             .and_then(|s| s.parse::<u32>().ok());
         if major.is_none_or(|v| v < 9) {
-            return Err(
-                "完整 HEIF 主图像需要经验证的 FFmpeg/ffprobe 9+；请更新当前配置的引擎".into(),
-            );
+            return Err(ui_err(
+                "photo.heif_engine_version",
+                "完整 HEIF 主图像需要经验证的 FFmpeg/ffprobe 9+；请更新当前配置的引擎",
+            ));
         }
     }
     let mut arguments = args(&[
@@ -381,8 +434,13 @@ fn inspect(
         token,
         Duration::from_secs(15),
     )?;
-    let probe: Value =
-        serde_json::from_slice(&output).map_err(|e| format!("HEIF 探测结果无效：{e}"))?;
+    let probe: Value = serde_json::from_slice(&output).map_err(|e| {
+        ui_err_p(
+            "photo.heif_probe_invalid",
+            serde_json::json!({ "error": e.to_string() }),
+            format!("HEIF 探测结果无效：{e}"),
+        )
+    })?;
     let p = primary(&probe, heif::primary_id(path)?)?;
     let (icc, srgb, name, status) = match source {
         heif::Color::Profile(icc) => (Some(icc), false, "HEIF embedded ICC".into(), "embedded"),
@@ -417,7 +475,7 @@ fn inspect(
         srgb,
     )?;
     if metadata::version(path)? != version {
-        return Err("源照片在探测期间变化".into());
+        return Err(ui_err("photo.source_changed_probe", "源照片在探测期间变化"));
     }
     header.info.source_version = version;
     Ok((header, p, ffmpeg))
@@ -446,7 +504,7 @@ pub fn decode(
             (header.icc, false)
         }
         _ => {
-            return Err(crate::types::ui_err(
+            return Err(ui_err(
                 "photo.input_profile_unknown",
                 "照片色彩空间未知或无效，请明确指定输入解释",
             ))
@@ -490,7 +548,10 @@ pub fn decode(
     ]));
     let data = run(&ffmpeg, &arguments, bytes, token, Duration::from_secs(120))?;
     if data.len() as u64 != bytes {
-        return Err("HEIF 未返回完整主图像 RGB16；禁止回退瓦片/缩略图".into());
+        return Err(ui_err(
+            "photo.heif_incomplete_rgb",
+            "HEIF 未返回完整主图像 RGB16；禁止回退瓦片/缩略图",
+        ));
     }
     let mut rgb = Vec::with_capacity(data.len() / 2);
     for chunk in data.chunks(65536) {
@@ -503,10 +564,15 @@ pub fn decode(
     }
     drop(data);
     if !srgb {
-        color::to_srgb(&mut rgb, &icc.ok_or("HEIF ICC 缺失")?, false, token)?;
+        color::to_srgb(
+            &mut rgb,
+            &icc.ok_or_else(|| ui_err("photo.heif_missing_icc", "HEIF ICC 缺失"))?,
+            false,
+            token,
+        )?;
     }
     if metadata::version(path)? != header.info.source_version {
-        return Err("源照片在解码期间变化".into());
+        return Err(ui_err("photo.source_changed_decode", "源照片在解码期间变化"));
     }
     native::oriented(p.width, p.height, rgb, p.orientation)
 }

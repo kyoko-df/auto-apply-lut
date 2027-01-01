@@ -11,7 +11,7 @@
 3. **对比预览**：拖动时间轴定位画面；在原片、分割对比、调色后之间切换。预览由 FFmpeg 生成，无需先导出视频，也不依赖 WebView 的视频解码能力。
 4. **批量导出**：设置格式、编码、质量和输出目录。选择导出全部待处理素材或仅所选素材。队列显示实际编码器、平滑速度和预计剩余时间，支持取消、重试失败/取消项目、定位完成文件。更改风格或输出参数后，可重新导出。
 
-界面提供中文深色工作台、素材搜索、LUT 资料库、键盘快捷键与引擎诊断。`⌘/Ctrl + O` 导入视频，`⌘/Ctrl + Enter` 开始导出，`⌘/Ctrl + A` 全选，`⌘/Ctrl + Z` 撤销。素材与队列超过 80 项时按窗口渲染。
+界面提供支持中文、英文与日文的深色工作台，包含素材搜索、LUT 资料库、键盘快捷键与引擎诊断。`⌘/Ctrl + O` 导入视频，`⌘/Ctrl + Enter` 开始导出，`⌘/Ctrl + A` 全选，`⌘/Ctrl + Z` 撤销。素材与队列超过 80 项时按窗口渲染。
 
 ## 处理能力
 
@@ -109,7 +109,7 @@ node scripts/verify-macos-release.mjs \
 生成位置：
 
 - 应用：`src-tauri/target/aarch64-apple-darwin/release/bundle/macos/LUTlab.app`
-- 安装镜像：`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/LUTlab_0.1.0_aarch64.dmg`
+- 安装镜像：`src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/LUTlab_0.2.0_aarch64.dmg`
 
 下载 URL 和 SHA256 固定在 `src-tauri/resources/ffmpeg-manifest.json`，二进制不提交 Git。打包前会检查架构、动态依赖、必要编码器/滤镜，并真实执行 H.264 / HEVC / ProRes + 音频和 JPEG 预览以及 RGB16 FFV1/NUT 工作帧缓存。依赖 Homebrew 动态库的二进制会被拒绝，Full 检查不允许跳过。运行时优先使用应用内成对的 FFmpeg / ffprobe；应用设置中的显式路径覆盖仍有效。
 
@@ -121,7 +121,7 @@ node scripts/verify-macos-release.mjs \
 node scripts/package-windows-vendor.mjs --archive ffmpeg-9.0.2-essentials_build.zip --output lutlab-ffmpeg-vendor.zip
 ```
 
-每个二进制都会按发布构建相同的架构与系统 DLL 规则重新检查；ZIP 是确定性的（固定时间戳和条目顺序），同一输入重复执行会得到相同的 SHA256。将产物上传到稳定的 HTTPS 地址，并把脚本输出的值设为 `FFMPEG_WINDOWS_VENDOR_SHA256`。
+每个二进制都会按发布构建相同的架构与系统 DLL 规则重新检查；ZIP 是确定性的（固定时间戳和条目顺序），同一输入重复执行会得到相同的 SHA256。将产物上传到稳定的 HTTPS 地址，并把脚本输出的值设为 `FFMPEG_WINDOWS_VENDOR_SHA256`。CI 打包出 NSIS 安装器后，会静默安装并通过 `scripts/verify-windows-release.mjs` 对原始与重定位目录执行独立验收，通过后才上传草稿发布。
 
 本地 macOS 包使用 ad-hoc 签名，尚无 Apple Developer ID 签名与公证。对外公开分发前还需补齐对应源码交付材料，详见 [第三方许可与来源记录](THIRD_PARTY_NOTICES.md)。
 

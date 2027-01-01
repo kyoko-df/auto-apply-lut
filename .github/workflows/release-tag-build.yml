@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing version tag to build (for example v0.1.0)"
+        description: "Existing version tag to build (for example v0.2.0)"
         required: true
         type: string
       platform:
@@ -168,6 +168,23 @@ jobs:
       - name: Build standalone Windows installer
         run: pnpm tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.full.conf.json --bundles nsis
 
+      - name: Verify installed and relocated Windows application before upload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe' | ForEach-Object { $_.FullName })
+          if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer, found $($installers.Count)." }
+          $installDir = Join-Path $env:RUNNER_TEMP 'lutlab-win-install'
+          $relocatedDir = Join-Path $env:RUNNER_TEMP 'lutlab-win-relocated'
+          Remove-Item -Path $installDir, $relocatedDir -Recurse -Force -ErrorAction SilentlyContinue
+          $proc = Start-Process -FilePath $installers[0] -ArgumentList @('/S', "/D=$installDir") -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw "NSIS silent install failed with exit code $($proc.ExitCode)." }
+          node scripts/verify-windows-release.mjs $installDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Path $installDir -Destination $relocatedDir -Recurse -Force
+          node scripts/verify-windows-release.mjs $relocatedDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload validated Windows installer to draft release
         shell: pwsh
         env:
@@ -179,7 +196,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             if (-not ($existing | ConvertFrom-Json).isDraft) { throw 'Refusing to overwrite a published release.' }
           } else {
-            gh release create $env:RELEASE_TAG --verify-tag --draft --title "LUTlab $env:RELEASE_TAG" --notes "Windows installer with validated standalone engines and offline WebView2. Review native installer behavior, signing and GPL source delivery before public publication."
+            gh release create $env:RELEASE_TAG --verify-tag --draft --title "LUTlab $env:RELEASE_TAG" --notes "Windows installer with validated standalone engines and offline WebView2. Installed and relocated bundle verification passed. Review code signing and complete GPL source delivery before public publication."
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $installers = @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe' | ForEach-Object { $_.FullName })

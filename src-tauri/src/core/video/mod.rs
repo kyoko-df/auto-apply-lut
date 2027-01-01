@@ -213,14 +213,19 @@ impl VideoManager {
         let output = tokio::time::timeout(timeout, command.output())
             .await
             .map_err(|_| {
-                crate::types::AppError::FFmpeg(
-                    "读取视频信息超时，请检查视频文件或 FFprobe 路径".into(),
-                )
+                crate::types::AppError::FFmpeg(crate::types::ui_err(
+                    "ffmpeg.video_probe_timeout",
+                    "读取视频信息超时，请检查视频文件或 FFprobe 路径",
+                ))
             })?
             .map_err(|e| {
-                crate::types::AppError::FFmpeg(format!(
-                    "无法执行 FFprobe {}：{e}",
-                    self.ffprobe_path
+                crate::types::AppError::FFmpeg(crate::types::ui_err_p(
+                    "ffmpeg.video_probe_exec",
+                    serde_json::json!({
+                        "path": self.ffprobe_path,
+                        "error": e.to_string(),
+                    }),
+                    format!("无法执行 FFprobe {}：{e}", self.ffprobe_path),
                 ))
             })?;
 

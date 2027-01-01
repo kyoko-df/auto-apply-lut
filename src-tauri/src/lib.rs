@@ -1,6 +1,6 @@
-//! Auto Apply LUT - 视频LUT批量处理应用
+//! LUTlab - 视频与照片 LUT 批量处理应用
 //!
-//! 基于Tauri框架的桌面应用程序，用于批量为视频文件应用LUT色彩校正。
+//! 基于 Tauri 框架的桌面应用程序，用于批量为视频和照片文件应用 LUT 色彩校正。
 
 use std::sync::Mutex;
 use tracing::info;
@@ -23,9 +23,9 @@ use types::ApiResponse;
 #[tauri::command]
 fn get_app_info() -> ApiResponse<serde_json::Value> {
     let info = serde_json::json!({
-        "name": "Auto Apply LUT",
+        "name": "LUTlab",
         "version": env!("CARGO_PKG_VERSION"),
-        "description": "视频LUT批量处理应用"
+        "description": "Local desktop workbench for batch video and photo LUT color grading"
     });
     ApiResponse::success(info)
 }
@@ -35,7 +35,7 @@ pub fn run() {
     // 初始化日志
     tracing_subscriber::fmt::init();
 
-    info!("启动 Auto Apply LUT 应用");
+    info!("启动 LUTlab 应用");
 
     // 初始化核心服务
     let lut_manager = core::lut::LutManager::new();
@@ -235,7 +235,7 @@ mod tests {
         let response = get_app_info();
         assert!(response.success);
         let data = response.data.expect("missing app info data");
-        assert_eq!(data["name"], "Auto Apply LUT");
+        assert_eq!(data["name"], "LUTlab");
         assert_eq!(data["version"], env!("CARGO_PKG_VERSION"));
     }
 

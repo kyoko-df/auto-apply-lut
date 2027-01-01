@@ -999,7 +999,7 @@ export default function App() {
           <span className="status-separator">/</span>
           {t("app.parallelTasks", { count: w.settings.max_concurrent_tasks })}
           <span className="status-separator">/</span>LUTlab{" "}
-          <span className="muted">0.1.0</span>
+          <span className="muted">{__APP_VERSION__}</span>
         </span>
       </footer>
       {w.notice && (

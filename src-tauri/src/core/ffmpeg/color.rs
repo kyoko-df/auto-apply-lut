@@ -11,7 +11,10 @@ pub fn validate_input_space(space: &str) -> AppResult<()> {
     if matches!(space, "auto" | "rec709" | "rec2020-pq" | "rec2020-hlg") || is_sony_log(space) {
         Ok(())
     } else {
-        Err(AppError::InvalidInput("不支持的输入色彩空间".into()))
+        Err(AppError::InvalidInput(crate::types::ui_err(
+            "settings.bad_input_space",
+            "不支持的输入色彩空间",
+        )))
     }
 }
 
@@ -93,7 +96,10 @@ pub fn input_filter(space: &str) -> AppResult<String> {
             };
             Ok(format!("format=gbrp16le,zscale=pin=bt2020:tin={transfer}:min=gbr:rin=full:p=bt2020:t=linear:m=gbr:r=full:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=2,zscale=t=bt709:m=gbr:r=full,format=gbrp16le"))
         }
-        _ => Err(AppError::InvalidInput("不支持的输入色彩空间".into())),
+        _ => Err(AppError::InvalidInput(crate::types::ui_err(
+            "settings.bad_input_space",
+            "不支持的输入色彩空间",
+        ))),
     }
 }
 

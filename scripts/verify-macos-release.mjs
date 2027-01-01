@@ -11,7 +11,7 @@ const systemPath = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 export async function main(args = process.argv.slice(2)) {
   if (args.length !== 1 || !args[0].endsWith('.app')) {
-    throw new Error('Usage: node scripts/verify-macos-release.mjs /path/to/auto-apply-lut.app');
+    throw new Error('Usage: node scripts/verify-macos-release.mjs /path/to/LUTlab.app');
   }
   if (process.platform !== 'darwin') throw new Error('The macOS release must be verified on macOS.');
   const architecture = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];

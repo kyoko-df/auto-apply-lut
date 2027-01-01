@@ -42,13 +42,21 @@ pub fn to_srgb(
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     let context = ThreadContext::new();
-    let input = Profile::new_icc_context(context.clone(), icc)
-        .map_err(|e| format!("无效 ICC 配置：{e}"))?;
+    let input = Profile::new_icc_context(context.clone(), icc).map_err(|e| {
+        crate::types::ui_err_p(
+            "photo.icc_invalid",
+            serde_json::json!({ "error": e.to_string() }),
+            format!("无效 ICC 配置：{e}"),
+        )
+    })?;
     let signature = input.color_space();
     if signature != ColorSpaceSignature::RgbData
         && !(gray && signature == ColorSpaceSignature::GrayData)
     {
-        return Err("ICC 配置与照片通道不匹配".into());
+        return Err(crate::types::ui_err(
+            "photo.icc_channel_mismatch",
+            "ICC 配置与照片通道不匹配",
+        ));
     }
     let output = Profile::new_srgb_context(context.clone());
     if signature == ColorSpaceSignature::RgbData && known_srgb(&input, &output) {

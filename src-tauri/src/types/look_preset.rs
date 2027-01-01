@@ -23,7 +23,10 @@ pub struct LookPreset {
 
 pub fn validate_presets(presets: &[LookPreset]) -> Result<(), String> {
     if presets.len() > 100 {
-        return Err("最多保存 100 个调色预设".into());
+        return Err(crate::types::ui_err(
+            "preset.limit",
+            "最多保存 100 个调色预设",
+        ));
     }
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
@@ -36,20 +39,32 @@ pub fn validate_presets(presets: &[LookPreset]) -> Result<(), String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             || !ids.insert(&preset.id)
         {
-            return Err("调色预设 ID 无效或重复".into());
+            return Err(crate::types::ui_err(
+                "preset.bad_id",
+                "调色预设 ID 无效或重复",
+            ));
         }
         if preset.name.trim().is_empty()
             || preset.name.trim() != preset.name
             || preset.name.chars().count() > 80
             || preset.name.chars().any(char::is_control)
         {
-            return Err("预设名称必须为 1–80 个字符，不能包含控制字符".into());
+            return Err(crate::types::ui_err(
+                "preset.bad_name",
+                "预设名称必须为 1–80 个字符，不能包含控制字符",
+            ));
         }
         if !names.insert((preset.media_mode, preset.name.to_lowercase())) {
-            return Err("同类素材的预设名称不能重复".into());
+            return Err(crate::types::ui_err(
+                "preset.duplicate_name",
+                "同类素材的预设名称不能重复",
+            ));
         }
         if !preset.intensity.is_finite() || !(0.0..=100.0).contains(&preset.intensity) {
-            return Err("预设 LUT 强度必须在 0–100 之间".into());
+            return Err(crate::types::ui_err(
+                "preset.bad_intensity",
+                "预设 LUT 强度必须在 0–100 之间",
+            ));
         }
         match (&preset.lut_path, &preset.lut_fingerprint) {
             (None, None) => {}
@@ -61,13 +76,21 @@ pub fn validate_presets(presets: &[LookPreset]) -> Result<(), String> {
                     && hash
                         .bytes()
                         .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) => {}
-            _ => return Err("预设 LUT 路径或内容指纹无效".into()),
+            _ => {
+                return Err(crate::types::ui_err(
+                    "preset.bad_lut",
+                    "预设 LUT 路径或内容指纹无效",
+                ))
+            }
         }
         if let Some(raw) = &preset.raw {
             if preset.media_mode != PresetMediaMode::Photo
                 || !matches!(raw, SourceInterpretation::Raw { .. })
             {
-                return Err("RAW 显影参数仅适用于照片预设".into());
+                return Err(crate::types::ui_err(
+                    "preset.raw_photo_only",
+                    "RAW 显影参数仅适用于照片预设",
+                ));
             }
             raw.validate(std::path::Path::new("preset.arw"))?;
         }

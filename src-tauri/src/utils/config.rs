@@ -157,10 +157,17 @@ impl ConfigManager {
                             error
                         )),
                         Err(backup_error) => {
-                            let message = format!(
-                                "配置文件损坏且无法备份，原文件已保留：{}（{}）",
-                                config_path.display(),
-                                backup_error
+                            let message = crate::types::ui_err_p(
+                                "config.corrupt_no_backup",
+                                serde_json::json!({
+                                    "path": config_path.display().to_string(),
+                                    "error": backup_error.to_string(),
+                                }),
+                                format!(
+                                    "配置文件损坏且无法备份，原文件已保留：{}（{}）",
+                                    config_path.display(),
+                                    backup_error
+                                ),
                             );
                             crate::utils::logger::log_warn(&message);
                             save_blocked_reason = Some(message);
@@ -171,10 +178,17 @@ impl ConfigManager {
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
             Err(error) => {
-                let message = format!(
-                    "无法读取配置文件，使用默认配置且保留原文件：{}（{}）",
-                    config_path.display(),
-                    error
+                let message = crate::types::ui_err_p(
+                    "config.read_failed",
+                    serde_json::json!({
+                        "path": config_path.display().to_string(),
+                        "error": error.to_string(),
+                    }),
+                    format!(
+                        "无法读取配置文件，使用默认配置且保留原文件：{}（{}）",
+                        config_path.display(),
+                        error
+                    ),
                 );
                 crate::utils::logger::log_warn(&message);
                 save_blocked_reason = Some(message);
@@ -192,9 +206,10 @@ impl ConfigManager {
     /// serialized bytes are durable. A crash cannot leave truncated JSON behind.
     pub fn save(&self) -> AppResult<()> {
         if let Some(reason) = &self.save_blocked_reason {
-            return Err(AppError::Io(format!(
-                "{}；请修复配置目录的访问权限后重启应用",
-                reason
+            return Err(AppError::Io(crate::types::ui_err_p(
+                "config.save_blocked",
+                serde_json::json!({ "reason": reason }),
+                format!("{}；请修复配置目录的访问权限后重启应用", reason),
             )));
         }
         let parent = self
@@ -202,22 +217,48 @@ impl ConfigManager {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        fs::create_dir_all(parent)
-            .map_err(|error| AppError::Io(format!("创建配置目录失败: {}", error)))?;
-        let content = serde_json::to_vec_pretty(&self.config)
-            .map_err(|error| AppError::Parse(format!("序列化配置失败: {}", error)))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            AppError::Io(crate::types::ui_err_p(
+                "config.mkdir_failed",
+                serde_json::json!({ "error": error.to_string() }),
+                format!("创建配置目录失败: {}", error),
+            ))
+        })?;
+        let content = serde_json::to_vec_pretty(&self.config).map_err(|error| {
+            AppError::Parse(crate::types::ui_err_p(
+                "config.serialize_failed",
+                serde_json::json!({ "error": error.to_string() }),
+                format!("序列化配置失败: {}", error),
+            ))
+        })?;
         let mut temporary = tempfile::Builder::new()
             .prefix(".config-")
             .suffix(".tmp")
             .tempfile_in(parent)
-            .map_err(|error| AppError::Io(format!("创建临时配置失败: {}", error)))?;
+            .map_err(|error| {
+                AppError::Io(crate::types::ui_err_p(
+                    "config.temp_failed",
+                    serde_json::json!({ "error": error.to_string() }),
+                    format!("创建临时配置失败: {}", error),
+                ))
+            })?;
         temporary
             .write_all(&content)
             .and_then(|_| temporary.as_file().sync_all())
-            .map_err(|error| AppError::Io(format!("写入配置文件失败: {}", error)))?;
-        temporary
-            .persist(&self.config_path)
-            .map_err(|error| AppError::Io(format!("替换配置文件失败: {}", error.error)))?;
+            .map_err(|error| {
+                AppError::Io(crate::types::ui_err_p(
+                    "config.write_failed",
+                    serde_json::json!({ "error": error.to_string() }),
+                    format!("写入配置文件失败: {}", error),
+                ))
+            })?;
+        temporary.persist(&self.config_path).map_err(|error| {
+            AppError::Io(crate::types::ui_err_p(
+                "config.replace_failed",
+                serde_json::json!({ "error": error.error.to_string() }),
+                format!("替换配置文件失败: {}", error.error),
+            ))
+        })?;
         #[cfg(unix)]
         if let Err(error) = fs::File::open(parent).and_then(|directory| directory.sync_all()) {
             crate::utils::logger::log_warn(&format!("配置已保存，但目录同步失败: {}", error));

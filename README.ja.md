@@ -11,7 +11,7 @@
 3. **プレビュー比較**: タイムラインをドラッグしてフレームを定位し、元の映像・分割比較・グレーディング後を切り替えます。プレビューは FFmpeg が生成するため、事前の書き出しは不要で、WebView の動画デコード能力にも依存しません。
 4. **バッチ書き出し**: フォーマット、コーデック、品質、出力先を設定。すべての未処理素材または選択中の素材のみを書き出せます。キューには実際のエンコーダー、平滑化された速度、残り時間の予測が表示され、キャンセル、失敗/キャンセル項目の再試行、完了ファイルの表示が可能です。ルックや出力パラメーターの変更後に再書き出しできます。
 
-UI は中国語のダークワークベンチ、素材検索、LUT ライブラリ、キーボードショートカット、エンジン診断を提供します。`⌘/Ctrl + O` で動画をインポート、`⌘/Ctrl + Enter` で書き出し開始、`⌘/Ctrl + A` で全選択、`⌘/Ctrl + Z` で取り消し。素材とキューが 80 項目を超えるとウィンドウ描画されます。
+UI は中国語・英語・日本語対応のダークワークベンチ、素材検索、LUT ライブラリ、キーボードショートカット、エンジン診断を提供します。`⌘/Ctrl + O` で動画をインポート、`⌘/Ctrl + Enter` で書き出し開始、`⌘/Ctrl + A` で全選択、`⌘/Ctrl + Z` で取り消し。素材とキューが 80 項目を超えるとウィンドウ描画されます。
 
 ## 処理能力
 
@@ -107,7 +107,7 @@ node scripts/verify-macos-release.mjs \
 生成場所:
 
 - アプリ: `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/LUTlab.app`
-- インストーラーイメージ: `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/LUTlab_0.1.0_aarch64.dmg`
+- インストーラーイメージ: `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/LUTlab_0.2.0_aarch64.dmg`
 
 ダウンロード URL と SHA256 は `src-tauri/resources/ffmpeg-manifest.json` に固定され、バイナリは Git にコミットされません。バンドル前にアーキテクチャ、動的依存関係、必要なエンコーダー/フィルターをチェックし、H.264 / HEVC / ProRes + 音声、JPEG プレビュー、RGB16 FFV1/NUT 作業フレームキャッシュを実際に実行します。Homebrew の動的ライブラリに依存するバイナリは拒否され、Full チェックをスキップできません。実行時はアプリ内の FFmpeg / ffprobe ペアが優先され、アプリ設定の明示的なパス上書きも有効です。
 
@@ -119,7 +119,7 @@ node scripts/verify-macos-release.mjs \
 node scripts/package-windows-vendor.mjs --archive ffmpeg-9.0.2-essentials_build.zip --output lutlab-ffmpeg-vendor.zip
 ```
 
-各バイナリはリリースビルドと同じアーキテクチャとシステム DLL ルールで再チェックされ、ZIP は決定論的(固定タイムスタンプとエントリ順序)なため、同じ入力を再実行すると同じ SHA256 が再現されます。出力を永続的な HTTPS ロケーションにアップロードし、スクリプトが出力する値を `FFMPEG_WINDOWS_VENDOR_SHA256` に設定してください。
+各バイナリはリリースビルドと同じアーキテクチャとシステム DLL ルールで再チェックされ、ZIP は決定論的(固定タイムスタンプとエントリ順序)なため、同じ入力を再実行すると同じ SHA256 が再現されます。出力を永続的な HTTPS ロケーションにアップロードし、スクリプトが出力する値を `FFMPEG_WINDOWS_VENDOR_SHA256` に設定してください。CI ではビルドした NSIS インストーラーをサイレントインストールし、`scripts/verify-windows-release.mjs` で初期配置と再配置先を検証してからドラフトリリースへアップロードします。
 
 ローカルの macOS パッケージは ad-hoc 署名を使用しており、Apple Developer ID 署名と公証はまだありません。公開配布の前に対応するソースコード提供資料も必要です。詳細は[サードパーティライセンスと出所記録](THIRD_PARTY_NOTICES.md)を参照してください。
 

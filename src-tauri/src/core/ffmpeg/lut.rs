@@ -7,7 +7,7 @@ use crate::core::lut::parser::{
     CubeParser, GenericLutParser, LookParser, LutParser, M3dParser, MgaParser,
 };
 use crate::core::lut::LutData;
-use crate::types::{AppError, AppResult, LutFormat, LutType};
+use crate::types::{ui_err, ui_err_p, AppError, AppResult, LutFormat, LutType};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use tokio::fs;
@@ -18,10 +18,20 @@ pub async fn prepare_luts(paths: &[PathBuf], directory: &Path) -> AppResult<Vec<
     let mut prepared = Vec::with_capacity(paths.len());
     for (index, source) in paths.iter().enumerate() {
         let metadata = fs::metadata(source).await.map_err(|error| {
-            AppError::InvalidInput(format!("无法读取 LUT {}：{error}", source.display()))
+            AppError::InvalidInput(ui_err_p(
+                "lut.read_failed",
+                serde_json::json!({
+                    "path": source.display().to_string(),
+                    "error": error.to_string(),
+                }),
+                format!("无法读取 LUT {}：{error}", source.display()),
+            ))
         })?;
         if !metadata.is_file() || metadata.len() > MAX_LUT_BYTES {
-            return Err(AppError::InvalidInput("LUT 必须是小于 64 MB 的文件".into()));
+            return Err(AppError::InvalidInput(ui_err(
+                "lut.too_large",
+                "LUT 必须是小于 64 MB 的文件",
+            )));
         }
         let format = LutFormat::from_extension(
             source
@@ -35,9 +45,13 @@ pub async fn prepare_luts(paths: &[PathBuf], directory: &Path) -> AppResult<Vec<
         ) {
             // Names encode 1D CUBE explicitly so the filter builder needs no I/O.
             let is_1d = if format == LutFormat::Cube {
-                let content = fs::read_to_string(source)
-                    .await
-                    .map_err(|error| AppError::InvalidInput(format!("无法读取 CUBE：{error}")))?;
+                let content = fs::read_to_string(source).await.map_err(|error| {
+                    AppError::InvalidInput(ui_err_p(
+                        "lut.read_cube_failed",
+                        serde_json::json!({ "error": error.to_string() }),
+                        format!("无法读取 CUBE：{error}"),
+                    ))
+                })?;
                 let has_1d = content
                     .lines()
                     .any(|line| line.trim_start().starts_with("LUT_1D_SIZE"));
@@ -45,9 +59,10 @@ pub async fn prepare_luts(paths: &[PathBuf], directory: &Path) -> AppResult<Vec<
                     .lines()
                     .any(|line| line.trim_start().starts_with("LUT_3D_SIZE"));
                 if has_1d && has_3d {
-                    return Err(AppError::InvalidInput(
-                        "暂不支持同时包含 1D 和 3D 表的 CUBE，请先拆分 LUT".into(),
-                    ));
+                    return Err(AppError::InvalidInput(ui_err(
+                        "lut.mixed_cube",
+                        "暂不支持同时包含 1D 和 3D 表的 CUBE，请先拆分 LUT",
+                    )));
                 }
                 has_1d
             } else {
@@ -66,7 +81,12 @@ pub async fn prepare_luts(paths: &[PathBuf], directory: &Path) -> AppResult<Vec<
             LutFormat::Look => LookParser::parse(source).await?,
             LutFormat::M3d => M3dParser::parse(source).await?,
             LutFormat::Mga => MgaParser::parse(source).await?,
-            _ => return Err(AppError::InvalidInput("不支持的 LUT 格式".into())),
+            _ => {
+                return Err(AppError::InvalidInput(ui_err(
+                    "lut.unsupported_format",
+                    "不支持的 LUT 格式",
+                )))
+            }
         };
         let target = match data.lut_type {
             LutType::OneDimensional => {
@@ -81,7 +101,12 @@ pub async fn prepare_luts(paths: &[PathBuf], directory: &Path) -> AppResult<Vec<
                 CubeParser::write(&data, &target).await?;
                 target
             }
-            LutType::Unknown => return Err(AppError::InvalidInput("无法识别 LUT 维度".into())),
+            LutType::Unknown => {
+                return Err(AppError::InvalidInput(ui_err(
+                    "lut.unknown_dimension",
+                    "无法识别 LUT 维度",
+                )))
+            }
         };
         prepared.push(target);
     }
@@ -89,16 +114,16 @@ pub async fn prepare_luts(paths: &[PathBuf], directory: &Path) -> AppResult<Vec<
 }
 
 fn one_dimensional_cube(data: &LutData) -> AppResult<String> {
-    let channels = data
-        .data_1d
-        .as_ref()
-        .ok_or_else(|| AppError::InvalidInput("1D LUT 缺少通道数据".into()))?;
+    let channels = data.data_1d.as_ref().ok_or_else(|| {
+        AppError::InvalidInput(ui_err("lut.missing_1d_channels", "1D LUT 缺少通道数据"))
+    })?;
     let size = channels.red.len();
     if size < 2 || size != data.size || channels.green.len() != size || channels.blue.len() != size
     {
-        return Err(AppError::InvalidInput(
-            "1D LUT 通道长度不一致或数据点不足".into(),
-        ));
+        return Err(AppError::InvalidInput(ui_err(
+            "lut.bad_1d_channels",
+            "1D LUT 通道长度不一致或数据点不足",
+        )));
     }
     if channels
         .red
@@ -112,9 +137,10 @@ fn one_dimensional_cube(data: &LutData) -> AppResult<String> {
                 || data.domain_min[index] >= data.domain_max[index]
         })
     {
-        return Err(AppError::InvalidInput(
-            "1D LUT 包含无效数值或输入范围".into(),
-        ));
+        return Err(AppError::InvalidInput(ui_err(
+            "lut.bad_1d_values",
+            "1D LUT 包含无效数值或输入范围",
+        )));
     }
     let mut content = format!(
         "LUT_1D_SIZE {size}\nDOMAIN_MIN {} {} {}\nDOMAIN_MAX {} {} {}\n",
@@ -159,7 +185,10 @@ pub(crate) fn escape_filter_value(value: &str) -> String {
 /// LUT strength blends RGB sample values with the ungraded input at 16-bit precision.
 pub fn build_lut_filter(paths: &[PathBuf], intensity: f32) -> AppResult<String> {
     if !intensity.is_finite() || !(0.0..=1.0).contains(&intensity) {
-        return Err(AppError::InvalidInput("LUT 强度必须在 0 到 1 之间".into()));
+        return Err(AppError::InvalidInput(ui_err(
+            "preview.bad_intensity",
+            "LUT 强度必须在 0 到 1 之间",
+        )));
     }
     if paths.is_empty() || intensity == 0.0 {
         return Ok("null".into());
